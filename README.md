@@ -1,7 +1,7 @@
 # underPINN-v2611
 > A modular, GPU-accelerated Physics-Informed Neural Network framework built on JAX + Flax + Optax
 
-![Static Badge](https://img.shields.io/badge/version-v2605-blue) ![Static Badge](https://img.shields.io/badge/repo%20status-Active-95eb34) ![Static Badge](https://img.shields.io/badge/license-GPL--3.0-green) ![Static Badge](https://img.shields.io/badge/python-%3E%3D3.9-blue) ![Static Badge](https://img.shields.io/badge/jax-%3E%3D0.4.26-orange)
+![Static Badge](https://img.shields.io/badge/version-v2611-blue) ![Static Badge](https://img.shields.io/badge/repo%20status-Active-95eb34) ![Static Badge](https://img.shields.io/badge/license-GPL--3.0-green) ![Static Badge](https://img.shields.io/badge/python-%3E%3D3.9-blue) ![Static Badge](https://img.shields.io/badge/jax-%3E%3D0.4.26-orange)
 
 underPINN is a research-grade PINN engine that combines classical collocation-based PINNs with Finite Basis decomposition (FBPINN), attention-augmented networks, residual-based adaptive weighting/resampling, transfer learning (including windowed time-marching for long-horizon unsteady flows), shock capturing with learnable artificial viscosity, non-Newtonian (Carreau) blood rheology, inverse problems, and a full restart/resume system — all JIT-compiled and differentiable via XLA on CPU, GPU, and TPU.
 
@@ -148,7 +148,7 @@ Unlike the point networks above (one collocation point in, one value out), these
 - **`version`** — print the framework version
 
 ### Versioning
-Calendar versioning (CalVer YYMM) — May 2026 → **underPINN-v2605**
+Calendar versioning (CalVer YYMM) — e.g., **underPINN-v2611** (static release string in `underPINN/_version.py`)
 
 ---
 
@@ -175,7 +175,7 @@ pip install -e . --no-deps     # --no-deps so pip can't replace the TPU jax with
 ```bash
 # From source (editable install — recommended)
 git clone https://github.com/Aeroscience-Computations-Analysis-Lab/underPINN.git
-cd underPINN-v2605
+cd underPINN
 pip install -e .
 ```
 
@@ -1086,20 +1086,31 @@ class BaseSolver(ABC):
 
 ---
 
+## Contributing & Support
+
+Contributions, bug reports, and feature requests are welcome. Please see:
+
+- [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, test commands, and pull-request guidelines.
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community expectations.
+- [GitHub Issues](https://github.com/Aeroscience-Computations-Analysis-Lab/underPINN/issues) to report bugs, ask questions, or request support.
+- [Documentation](https://docs.underpinn.dev) for full installation, CLI, diagnostics, and API reference guides.
+
+---
+
 ## Cite underPINN
 
 If you use underPINN in research or publications, please cite:
 
 ```bibtex
-@software{underPINN_v2605,
-  author  = {Kumar Prashant, Senthilkumar Lohith, Ranjan Rajesh},
+@software{underPINN_v2611,
+  author  = {Kumar, Prashant and Senthilkumar, Lohith and Ranjan, Rajesh},
   title   = {underPINN: A Modular JAX Framework for Physics-Informed Machine Learning},
   year    = {2026},
-  version = {v2605},
-  url     = {https://github.com/Aeroscience-Computations-Analysis-Lab/underPINN.git}
+  version = {v2611},
+  url     = {https://github.com/Aeroscience-Computations-Analysis-Lab/underPINN}
 }
 ```
 
 ## License
 
-underPINN is released under the GPL-3.0 License. See [LICENSE.txt](https://github.com/Aeroscience-Computations-Analysis-Lab/underPINN/blob/main/LICENSE) for the full text.
+underPINN is released under the GPL-3.0 License. See [LICENSE](https://github.com/Aeroscience-Computations-Analysis-Lab/underPINN/blob/main/LICENSE) for the full text.

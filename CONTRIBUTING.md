@@ -33,6 +33,37 @@ Please ensure that:
 
 ---
 
+## Local Development & Testing
+
+Install `underPINN` in editable mode along with the test and lint tools:
+
+```bash
+pip install -e .
+pip install pytest pytest-cov ruff==0.15.15
+```
+
+Before opening a pull request, verify linting and the test suite locally:
+
+```bash
+ruff check underPINN/
+JAX_PLATFORMS=cpu pytest tests/
+```
+
+To run the multi-device data- and model-parallel tests on 8 virtual CPU devices:
+
+```bash
+JAX_PLATFORMS=cpu XLA_FLAGS=--xla_force_host_platform_device_count=8 UNDERPINN_REQUIRE_MULTI_DEVICE=1 \
+  pytest tests/test_parallel.py tests/test_rba_state.py tests/test_model_parallel.py
+```
+
+---
+
+## Getting Support & Reporting Issues
+
+Please open an issue on [GitHub Issues](https://github.com/Aeroscience-Computations-Analysis-Lab/underPINN/issues) for bug reports, feature requests, or usage questions, including your Python/JAX versions, hardware backend (CPU/GPU/TPU), and a minimal configuration or reproduction snippet when reporting a bug.
+
+---
+
 ## Code Reviews
 
 All submissions, including those from project maintainers, require review through GitHub Pull Requests.

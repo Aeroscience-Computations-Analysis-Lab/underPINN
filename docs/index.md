@@ -2,7 +2,7 @@
 
 *A modular, GPU-accelerated Physics-Informed Neural Network framework built on JAX + Flax + Optax*
 
-```{image} https://img.shields.io/badge/version-v2605-blue
+```{image} https://img.shields.io/badge/version-v2611-blue
 :alt: version
 ```
 ```{image} https://img.shields.io/badge/repo%20status-Active-95eb34
@@ -135,14 +135,16 @@ If you use underPINN in research or publications, please cite:
 
 ```bibtex
 @software{underPINN,
-  author  = {Kumar Prashant, Senthilkumar Lohith, Ranjan Rajesh},
+  author  = {Kumar, Prashant and Senthilkumar, Lohith and Ranjan, Rajesh},
   title   = {underPINN: A Modular JAX Framework for Physics-Informed Neural Networks},
   year    = {2026},
-  version = {v2608},
-  url     = {https://github.com/Aeroscience-Computations-Analysis-Lab/underPINN.git}
+  version = {v2611},
+  url     = {https://github.com/Aeroscience-Computations-Analysis-Lab/underPINN}
 }
 ```
 
+For bug reports, questions, or contributions, see [GitHub Issues](https://github.com/Aeroscience-Computations-Analysis-Lab/underPINN/issues) and the repository's [CONTRIBUTING.md](https://github.com/Aeroscience-Computations-Analysis-Lab/underPINN/blob/main/CONTRIBUTING.md).
+
 underPINN is released under the **GPL-3.0** License. See
-[LICENSE.txt](https://github.com/Aeroscience-Computations-Analysis-Lab/underPINN/blob/main/LICENSE)
+[LICENSE](https://github.com/Aeroscience-Computations-Analysis-Lab/underPINN/blob/main/LICENSE)
 for the full text.

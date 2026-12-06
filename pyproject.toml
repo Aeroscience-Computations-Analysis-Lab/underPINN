@@ -5,8 +5,36 @@ build-backend = "setuptools.build_meta"
 [project]
 name        = "underPINN"
 dynamic     = ["version"]        # resolved from underPINN/_version.py at build time
-description = "Physics-Informed Neural Networks framework built on JAX/Flax"
+description = "Physics-Informed Neural Networks, neural operators, and training diagnostics built on JAX/Flax"
 readme = { file = "README.md", content-type = "text/markdown" }
+license = { file = "LICENSE" }
+authors = [
+    { name = "Prashant Kumar" },
+    { name = "Lohith Senthilkumar" },
+    { name = "Rajesh Ranjan" },
+]
+keywords = [
+    "physics-informed neural networks",
+    "PINN",
+    "neural operators",
+    "JAX",
+    "scientific machine learning",
+    "computational fluid dynamics",
+    "partial differential equations",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Scientific/Engineering :: Physics",
+]
 requires-python = ">=3.9"
 dependencies = [
     "jax[cpu]>=0.4.26",
@@ -22,10 +50,13 @@ dependencies = [
     "einops>=0.7",
 ]
 
-# Calendar versioning: YYMM — e.g. May 2026 → "2605"
-# Wheel:      underPINN-2605-py3-none-any.whl
-# dist-info:  underPINN-2605.dist-info/
-# pip show:   Version: 2605
+[project.urls]
+Homepage = "https://github.com/Aeroscience-Computations-Analysis-Lab/underPINN"
+Documentation = "https://docs.underpinn.dev"
+Repository = "https://github.com/Aeroscience-Computations-Analysis-Lab/underPINN"
+Issues = "https://github.com/Aeroscience-Computations-Analysis-Lab/underPINN/issues"
+
+# Static CalVer YYMM — bumped per release in underPINN/_version.py
 [tool.setuptools.dynamic]
 version = {attr = "underPINN._version.__version__"}
 
