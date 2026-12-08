@@ -19,7 +19,7 @@ from underPINN.nn.mlp import MLP, GatedMLP, FourierMLP, TemporalFourierMLP, SIRE
 _TEMPORAL = ("temporal_fourier", "fourier_time", "tfmlp")
 _CHEBYKAN = ("chebykan", "cheby_kan", "cpikan")
 _BSPLINEKAN = ("kan", "bspline_kan", "pikan")
-_OPERATORS = ("fno1d", "fno2d", "deeponet", "cvit")
+_OPERATORS = ("fno1d", "fno2d", "fno3d", "deeponet", "cvit")
 
 
 def build_model(net_cfg: Dict[str, Any]):
@@ -110,6 +110,22 @@ def build_model(net_cfg: Dict[str, Any]):
             channels_last_proj=int(net_cfg.get("channels_last_proj", 128)),
             out_channels=int(net_cfg.get("out_channels", 1)),
             padding=int(net_cfg.get("padding", 0)),
+            factorization=net_cfg.get("factorization", None),
+            rank=float(net_cfg.get("rank", 0.25)),
+        )
+    if t == "fno3d":
+        from underPINN.nn.operators import FNO3D
+        return FNO3D(
+            modes1=int(net_cfg.get("modes1", 8)),
+            modes2=int(net_cfg.get("modes2", 8)),
+            modes3=int(net_cfg.get("modes3", 8)),
+            width=int(net_cfg.get("width", 24)),
+            depth=int(net_cfg.get("depth", 4)),
+            channels_last_proj=int(net_cfg.get("channels_last_proj", 64)),
+            out_channels=int(net_cfg.get("out_channels", 1)),
+            padding=int(net_cfg.get("padding", 0)),
+            factorization=net_cfg.get("factorization", None),
+            rank=float(net_cfg.get("rank", 0.25)),
         )
     if t == "deeponet":
         from underPINN.nn.operators import DeepONet1D
@@ -120,6 +136,8 @@ def build_model(net_cfg: Dict[str, Any]):
             branch_layers=list(net_cfg["branch_layers"]),
             trunk_layers=list(net_cfg["trunk_layers"]),
             gated=bool(net_cfg.get("gated", True)),
+            out_dim=int(net_cfg.get("out_dim", 1)),
+            use_bias=bool(net_cfg.get("use_bias", False)),
         )
     if t == "cvit":
         from underPINN.nn.operators import CVit
@@ -202,10 +220,31 @@ def network_config(cfg) -> Dict[str, Any]:
         out["channels_last_proj"] = int(cfg_get(nc, "channels_last_proj", default=128))
         out["out_channels"]       = int(cfg_get(nc, "out_channels", default=1))
         out["padding"]            = int(cfg_get(nc, "padding", default=0))
+        if cfg_get(nc, "factorization", default=None) is not None:
+            out["factorization"]  = str(cfg_get(nc, "factorization"))
+        if cfg_get(nc, "rank", default=None) is not None:
+            out["rank"]           = float(cfg_get(nc, "rank"))
+    elif out["type"] == "fno3d":
+        out["modes1"]             = int(cfg_get(nc, "modes1", default=8))
+        out["modes2"]             = int(cfg_get(nc, "modes2", default=8))
+        out["modes3"]             = int(cfg_get(nc, "modes3", default=8))
+        out["width"]              = int(cfg_get(nc, "width", default=24))
+        out["depth"]              = int(cfg_get(nc, "depth", default=4))
+        out["channels_last_proj"] = int(cfg_get(nc, "channels_last_proj", default=64))
+        out["out_channels"]       = int(cfg_get(nc, "out_channels", default=1))
+        out["padding"]            = int(cfg_get(nc, "padding", default=0))
+        if cfg_get(nc, "factorization", default=None) is not None:
+            out["factorization"]  = str(cfg_get(nc, "factorization"))
+        if cfg_get(nc, "rank", default=None) is not None:
+            out["rank"]           = float(cfg_get(nc, "rank"))
     elif out["type"] == "deeponet":
         out["branch_layers"] = list(cfg_get(nc, "branch_layers"))
         out["trunk_layers"]  = list(cfg_get(nc, "trunk_layers"))
         out["gated"]         = bool(cfg_get(nc, "gated", default=True))
+        if cfg_get(nc, "out_dim", default=None) is not None:
+            out["out_dim"] = int(cfg_get(nc, "out_dim"))
+        if cfg_get(nc, "use_bias", default=None) is not None:
+            out["use_bias"] = bool(cfg_get(nc, "use_bias"))
     elif out["type"] == "cvit":
         out["patch_size"]     = list(cfg_get(nc, "patch_size", default=[1, 16, 16]))
         out["grid_size"]      = list(cfg_get(nc, "grid_size", default=[128, 128]))

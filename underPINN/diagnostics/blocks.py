@@ -33,7 +33,13 @@ import jax.numpy as jnp
 
 from .core import Problem
 
-__all__ = ["LossBlock", "problem_from_blocks", "problem_from_pinnloss"]
+__all__ = [
+    "LossBlock",
+    "problem_from_blocks",
+    "problem_from_pinnloss",
+    "problem_from_steady_loss",
+    "problem_from_operator_loss",
+]
 
 
 @dataclass
@@ -88,14 +94,21 @@ def problem_from_blocks(blocks: Dict[str, LossBlock], residual_block: Optional[s
                    hidden_fn=hidden_fn, name=name, blocks=blocks, **kw)
 
 
+def _pack_xt(x, t):
+    x2 = x if x.ndim == 2 else x[:, None]
+    t2 = t[:, None] if t.ndim == 1 else t
+    return jnp.concatenate([x2, t2], axis=1)
+
+
 def problem_from_pinnloss(loss, x_r, t_r, x_i, u_i, x_b=None, t_b=None, u_b=None,
                           name: str = "pinn", **kw) -> Problem:
     """Diagnostic :class:`Problem` that reproduces a ``PINNLoss`` on fixed points.
 
     Same arguments as ``PINNLoss.__call__``. Handles ``ic_weight``, ``bc_weight``,
-    ``ic_velocity_weight`` and ``periodic_length``. Residual-based adaptivity (``rba``) and
-    weight regularisation (``reg_weight``) are not sums of fixed squares; they are left out
-    with a warning, so the diagnostic loss is the plain weighted PINN loss.
+    ``ic_velocity_weight``, ``periodic_length``, and arbitrary spatial dimensions.
+    Residual-based adaptivity (``rba``) and weight regularisation (``reg_weight``) are
+    not sums of fixed squares; they are left out with a warning, so the diagnostic loss
+    is the plain weighted PINN loss.
     """
     model, pde = loss.model, loss.pde
     if getattr(loss, "rba", False):
@@ -106,27 +119,117 @@ def problem_from_pinnloss(loss, x_r, t_r, x_i, u_i, x_b=None, t_b=None, u_b=None
     if getattr(loss, "norm", None) is not None and loss.norm.__name__ != "l2_loss":
         raise ValueError("problem_from_pinnloss supports loss_type='l2' only")
 
-    def u(params, x, t):
-        return model.apply(params, jnp.stack([x, t], 1))[:, 0]
+    def u(params, xt):
+        return model.apply(params, xt)[:, 0]
 
-    x_r2 = x_r if x_r.ndim == 2 else x_r[:, None]
+    x_r = jnp.asarray(x_r)
+    t_r = jnp.asarray(t_r)
+    x_i = jnp.asarray(x_i)
+    u_i = jnp.asarray(u_i)
+    x_i2 = x_i if x_i.ndim == 2 else x_i[:, None]
+    dx = x_i2.shape[1]
+
     blocks = {
-        "pde": LossBlock(lambda p, xt: pde.residual(p, xt), jnp.concatenate([x_r2, t_r[:, None]], 1), 1.0),
-        "ic": LossBlock(lambda p, z: u(p, z[:, 0], jnp.zeros_like(z[:, 0])) - z[:, 1],
-                        jnp.stack([x_i, u_i], 1), loss.ic_weight),
+        "pde": LossBlock(lambda p, xt: pde.residual(p, xt), _pack_xt(x_r, t_r), 1.0),
+        "ic": LossBlock(
+            lambda p, z: u(p, jnp.concatenate([z[:, :dx], jnp.zeros((z.shape[0], 1), z.dtype)], 1)) - z[:, dx],
+            jnp.concatenate([x_i2, u_i[:, None]], 1),
+            loss.ic_weight,
+        ),
     }
     vel = getattr(loss, "ic_velocity_weight", 0.0)
     if vel:
         def ut0(p, z):
-            g = jax.vmap(jax.grad(lambda xx, tt: model.apply(p, jnp.stack([xx, tt])[None])[0, 0], 1))
-            return g(z[:, 0], jnp.zeros_like(z[:, 0]))
-        blocks["ic_velocity"] = LossBlock(ut0, x_i[:, None], loss.ic_weight * vel)
+            def _one(x_vec, tt):
+                xt = jnp.concatenate([x_vec, jnp.array([tt], dtype=x_vec.dtype)])[None]
+                return model.apply(p, xt)[0, 0]
+            return jax.vmap(jax.grad(_one, 1))(z, jnp.zeros((z.shape[0],), z.dtype))
+        blocks["ic_velocity"] = LossBlock(ut0, x_i2, loss.ic_weight * vel)
     if x_b is not None:
+        x_b = jnp.asarray(x_b)
+        t_b = jnp.asarray(t_b)
+        x_b2 = x_b if x_b.ndim == 2 else x_b[:, None]
         L = getattr(loss, "periodic_length", None)
         if L is not None:
-            fn = lambda p, z: u(p, z[:, 0], z[:, 1]) - u(p, z[:, 0] + L, z[:, 1])   # noqa: E731
+            def bc_fn(p, z):
+                xt = z[:, :dx + 1]
+                shift = jnp.zeros_like(xt).at[:, 0].set(L)
+                return u(p, xt) - u(p, xt + shift)
         else:
-            fn = lambda p, z: u(p, z[:, 0], z[:, 1]) - z[:, 2]                       # noqa: E731
-        blocks["bc"] = LossBlock(fn, jnp.stack([x_b, t_b, u_b if u_b is not None else jnp.zeros_like(x_b)], 1),
-                                 loss.bc_weight)
+            bc_fn = lambda p, z: u(p, z[:, :dx + 1]) - z[:, dx + 1]               # noqa: E731
+        u_b_arr = jnp.asarray(u_b) if u_b is not None else jnp.zeros((x_b2.shape[0],), x_b2.dtype)
+        blocks["bc"] = LossBlock(
+            bc_fn,
+            jnp.concatenate([x_b2, t_b[:, None], u_b_arr[:, None]], 1),
+            loss.bc_weight,
+        )
     return problem_from_blocks(blocks, "pde", apply_fn=lambda p, x: model.apply(p, x)[:, 0], name=name, **kw)
+
+
+def problem_from_steady_loss(loss, xy_r, xy_b, u_b, name: str = "steady", **kw) -> Problem:
+    """Diagnostic :class:`Problem` reproducing a :class:`~underPINN.losses.steady_loss.SteadyLoss`."""
+    pde = loss.pde
+    if getattr(loss, "rba", False):
+        warnings.warn("problem_from_steady_loss: rba=True is not represented; diagnosing the "
+                      "unweighted PDE residual", UserWarning, stacklevel=2)
+    if getattr(loss, "reg_weight", 0.0):
+        warnings.warn("problem_from_steady_loss: reg_weight is not represented", UserWarning, stacklevel=2)
+    if getattr(loss, "norm", None) is not None and loss.norm.__name__ != "l2_loss":
+        raise ValueError("problem_from_steady_loss supports loss_type='l2' only")
+
+    xy_r = jnp.asarray(xy_r)
+    xy_b = jnp.asarray(xy_b)
+    u_b = jnp.asarray(u_b)
+    d = xy_b.shape[1]
+
+    blocks = {
+        "pde": LossBlock(lambda p, xy: pde.residual(p, xy), xy_r, 1.0),
+        "bc": LossBlock(
+            lambda p, z: pde.u(p, z[:, :d]) - z[:, d],
+            jnp.concatenate([xy_b, u_b[:, None]], axis=1),
+            loss.bc_weight,
+        ),
+    }
+    return problem_from_blocks(blocks, "pde", apply_fn=lambda p, xy: pde.u(p, xy), name=name, **kw)
+
+
+def problem_from_operator_loss(
+    loss,
+    x_input,
+    u_target,
+    pde_weight: float = 1.0,
+    model_input=None,
+    name: str = "operator",
+    **kw,
+) -> Problem:
+    """Diagnostic :class:`Problem` reproducing an :class:`~underPINN.losses.operator_loss.OperatorLoss`."""
+    if getattr(loss, "rba", False):
+        warnings.warn("problem_from_operator_loss: rba=True is not represented; diagnosing the "
+                      "unweighted PDE residual", UserWarning, stacklevel=2)
+    if getattr(loss, "_l1", False):
+        raise ValueError("problem_from_operator_loss supports loss_type='l2' only")
+
+    x_input = jnp.asarray(x_input)
+    u_target = jnp.asarray(u_target)
+    m_in = x_input if model_input is None else jnp.asarray(model_input)
+    data_mask = getattr(loss, "data_mask", None)
+
+    def data_res(p, x_batch):
+        u_pred = loss.predict_fn(p, m_in)
+        diff = u_pred - u_target
+        if data_mask is not None:
+            mb = data_mask.reshape((1,) + data_mask.shape + (1,))
+            denom = jnp.sum(data_mask) * u_pred.shape[0] * u_pred.shape[-1] + loss.rba_eps
+            scale = jnp.sqrt(jnp.asarray(u_pred.size, diff.dtype) / denom)
+            diff = diff * mb * scale
+        return diff.reshape(x_batch.shape[0], -1)
+
+    def pde_res(p, x_batch):
+        u_pred = loss.predict_fn(p, m_in)
+        return loss.pde.residual_from_pred(x_batch, u_pred).reshape(x_batch.shape[0], -1)
+
+    blocks = {
+        "data": LossBlock(data_res, x_input, 1.0),
+        "pde": LossBlock(pde_res, x_input, float(pde_weight)),
+    }
+    return problem_from_blocks(blocks, "pde", apply_fn=loss.predict_fn, name=name, **kw)

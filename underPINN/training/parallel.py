@@ -93,7 +93,9 @@ __all__ = [
     "data_parallel_from_cfg",
     "data_parallel_kwargs",
     "make_data_parallel",
+    "masked_mean",
     "pad_to_multiple",
+    "pad_to_multiple_with_mask",
 ]
 
 
@@ -180,6 +182,23 @@ class DataParallel:
     def shard_all(self, arrays: Iterable, axis: int = 0) -> tuple:
         """:meth:`shard` applied to each array in *arrays*."""
         return tuple(self.shard(a, axis) for a in arrays)
+
+    def shard_with_mask(self, array, axis: int = 0) -> tuple:
+        """Place *array* with *axis* split across devices using zero padding
+        plus a ``1.0 / 0.0`` validity mask, avoiding row-duplication bias.
+
+        Returns ``(sharded_array, sharded_mask)`` where ``sharded_mask`` is a
+        1-D sharded array matching ``sharded_array.shape[axis]``. Pair with
+        :func:`masked_mean` for exact single-device gradients on any batch size.
+        """
+        arr = jnp.asarray(array)
+        if not self.enabled:
+            return arr, jnp.ones((arr.shape[axis],), dtype=jnp.float32)
+        padded, mask = pad_to_multiple_with_mask(arr, self.n_devices, axis=axis)
+        return (
+            jax.device_put(padded, self.batch_sharding(axis)),
+            jax.device_put(mask, self.batch_sharding(0)),
+        )
 
     def replicate(self, tree) -> Any:
         """Place every leaf of *tree* on all devices (identity if inert)."""
@@ -386,3 +405,41 @@ def pad_to_multiple(array, multiple: int, axis: int = 0):
     take = jnp.arange(n, n + pad) % n           # wrap around and repeat
     extra = jnp.take(array, take, axis=axis)
     return jnp.concatenate([array, extra], axis=axis), n
+
+
+def pad_to_multiple_with_mask(array, multiple: int, axis: int = 0):
+    """Zero-pad *array* along *axis* to a multiple of *multiple* and return a
+    1-D ``1.0 / 0.0`` validity mask along *axis*: ``(padded, mask)``.
+
+    Unlike :func:`pad_to_multiple`, zero-padded rows carry zero weight under
+    :func:`masked_mean`, making sharded reductions mathematically identical to
+    unpadded single-device evaluation for any batch size and device count.
+    """
+    if multiple < 1:
+        raise ValueError(f"multiple must be >= 1, got {multiple}")
+    arr = jnp.asarray(array)
+    n = arr.shape[axis]
+    rem = n % multiple
+    if rem == 0 or n == 0:
+        return arr, jnp.ones((n,), dtype=jnp.float32)
+    pad = multiple - rem
+    pad_shape = list(arr.shape)
+    pad_shape[axis] = pad
+    zeros = jnp.zeros(pad_shape, dtype=arr.dtype)
+    padded = jnp.concatenate([arr, zeros], axis=axis)
+    mask = jnp.concatenate(
+        [jnp.ones((n,), dtype=jnp.float32), jnp.zeros((pad,), dtype=jnp.float32)]
+    )
+    return padded, mask
+
+
+def masked_mean(values, mask, axis: int = 0):
+    """Mean of *values* weighted by 1-D validity *mask* along *axis*."""
+    val = jnp.asarray(values)
+    m = jnp.asarray(mask, dtype=val.dtype)
+    bcast = [1] * val.ndim
+    bcast[axis] = val.shape[axis]
+    m_b = m.reshape(bcast)
+    trailing = val.size // max(val.shape[axis], 1)
+    denom = jnp.maximum(jnp.sum(m) * trailing, jnp.asarray(1e-30, dtype=val.dtype))
+    return jnp.sum(val * m_b) / denom

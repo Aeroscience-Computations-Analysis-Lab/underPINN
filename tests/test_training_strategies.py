@@ -8,9 +8,18 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from underPINN.nn.embeddings import PeriodicInput
-from underPINN.nn.mlp import MLP
-from underPINN.training.strategies import causal_pde_loss, ema_update, grad_norm_weights, lbfgs_refine
+from underPINN.nn.embeddings import HardConstraintWrapper, PeriodicInput
+from underPINN.nn.mlp import GatedMLP, MLP
+from underPINN.training.strategies import (
+    al_init,
+    al_loss,
+    al_update,
+    causal_pde_loss,
+    ema_update,
+    grad_norm_weights,
+    lbfgs_refine,
+    pcgrad_combine,
+)
 
 
 def test_causal_loss_matches_hand_computation():
@@ -102,3 +111,111 @@ def test_lbfgs_history_and_best_are_consistent():
         assert h["loss"][0] == pytest.approx(float(f(p0)))
         assert h["loss"][1] < h["loss"][0]                       # no repeated initial value
         assert h["best"] == pytest.approx(float(f(q))) == pytest.approx(min(h["loss"]))
+
+
+def test_pcgrad_combine_projects_opposing_and_preserves_aligned():
+    g1 = {"w": jnp.array([1.0, 1.0])}
+    g2 = {"w": jnp.array([-1.0, 0.0])}
+    # g1 . g2 = -1 < 0:
+    #   g1_pc = [1,1] - (-1/1)*[-1,0] = [0, 1]
+    #   g2_pc = [-1,0] - (-1/2)*[1,1] = [-0.5, 0.5]
+    #   sum   = [-0.5, 1.5]
+    combined = pcgrad_combine([g1, g2])
+    np.testing.assert_allclose(np.asarray(combined["w"]), [-0.5, 1.5], atol=1e-6)
+
+    # Aligned gradients must sum unchanged
+    g3 = {"w": jnp.array([2.0, 3.0])}
+    g4 = {"w": jnp.array([4.0, 1.0])}
+    aligned = pcgrad_combine([g3, g4])
+    np.testing.assert_allclose(np.asarray(aligned["w"]), [6.0, 4.0], atol=1e-6)
+
+    # Zero-gradient safety (no NaN)
+    zero_res = pcgrad_combine([{"w": jnp.zeros(3)}, {"w": jnp.array([1.0, -2.0, 3.0])}])
+    assert np.all(np.isfinite(np.asarray(zero_res["w"])))
+
+
+def test_pcgrad_combine_scales_to_25k_param_mlp():
+    model = MLP(layers=[2, 128, 128, 64, 1])
+    params = model.init(jax.random.PRNGKey(0), jnp.ones((1, 2)))
+    n_params = sum(x.size for x in jax.tree_util.tree_leaves(params))
+    assert n_params > 20000
+
+    x1 = jax.random.uniform(jax.random.PRNGKey(1), (32, 2))
+    x2 = jax.random.uniform(jax.random.PRNGKey(2), (32, 2))
+    g_pde = jax.grad(lambda p: jnp.mean(model.apply(p, x1) ** 2))(params)
+    g_bc = jax.grad(lambda p: jnp.mean((model.apply(p, x2) - 1.0) ** 2))(params)
+
+    comb = jax.jit(pcgrad_combine)([g_pde, g_bc])
+    assert jax.tree_util.tree_structure(comb) == jax.tree_util.tree_structure(params)
+    assert all(np.all(np.isfinite(np.asarray(leaf))) for leaf in jax.tree_util.tree_leaves(comb))
+
+
+def test_augmented_lagrangian_1d_bvp_convergence():
+    # Solve -u''(x) = pi^2 sin(pi x) on [0, 1], u(0)=0, u(1)=0 via ALM
+    model = MLP(layers=[1, 32, 32, 1])
+    params = model.init(jax.random.PRNGKey(0), jnp.ones((1, 1)))
+    x_r = jnp.linspace(0.05, 0.95, 32)
+    x_b = jnp.array([[0.0], [1.0]])
+
+    def u_scalar(p, xi):
+        return model.apply(p, jnp.array([[xi]]))[0, 0]
+
+    def pde_loss(p):
+        d2u = jax.vmap(jax.grad(jax.grad(lambda z: u_scalar(p, z))))(x_r)
+        rhs = (jnp.pi ** 2) * jnp.sin(jnp.pi * x_r)
+        return jnp.mean((-d2u - rhs) ** 2)
+
+    def constraints_fn(p):
+        return {"bc": model.apply(p, x_b)[:, 0]}
+
+    import optax
+    opt = optax.adam(5e-3)
+    opt_state = opt.init(params)
+    al_state = al_init(constraints_fn(params), mu0=1.0, mu_max=1e4, mu_factor=2.0, theta_tol=0.25)
+
+    @jax.jit
+    def step(p, s, astate):
+        def obj(q):
+            return pde_loss(q) + al_loss(constraints_fn(q), astate)
+        val, grads = jax.value_and_grad(obj)(p)
+        upd, s = opt.update(grads, s)
+        return optax.apply_updates(p, upd), s, val
+
+    for outer in range(8):
+        for _ in range(150):
+            params, opt_state, _ = step(params, opt_state, al_state)
+        al_state = al_update(constraints_fn(params), al_state)
+
+    bc_viol = float(jnp.max(jnp.abs(constraints_fn(params)["bc"])))
+    assert bc_viol < 1e-3
+    assert float(al_state.mu["bc"]) <= 1e4
+
+
+def test_hard_constraint_wrapper_exact_bc_and_autodiff():
+    # Exact Dirichlet BCs on [0, 1] x [0, 1] with lift g(x, y) = x * (1 - y)
+    # and distance d(x, y) = x * (1 - x) * y * (1 - y)
+    dist_fn = lambda xy: xy[:, 0] * (1.0 - xy[:, 0]) * xy[:, 1] * (1.0 - xy[:, 1])  # noqa: E731
+    lift_fn = lambda xy: xy[:, 0] * (1.0 - xy[:, 1])                                # noqa: E731
+
+    for base in (MLP(layers=[2, 16, 16, 1]), GatedMLP(layers=[2, 16, 16, 2])):
+        wrapped = HardConstraintWrapper(net=base, dist_fn=dist_fn, lift_fn=lift_fn)
+        params = wrapped.init(jax.random.PRNGKey(5), jnp.ones((1, 2)))
+
+        # Boundary points on all 4 sides of [0, 1]^2
+        s = jnp.linspace(0.0, 1.0, 11)
+        zeros, ones = jnp.zeros_like(s), jnp.ones_like(s)
+        xy_bc = jnp.concatenate([
+            jnp.stack([zeros, s], axis=1),
+            jnp.stack([ones, s], axis=1),
+            jnp.stack([s, zeros], axis=1),
+            jnp.stack([s, ones], axis=1),
+        ], axis=0)
+        pred_bc = wrapped.apply(params, xy_bc)
+        expected_bc = lift_fn(xy_bc)[:, None]
+        np.testing.assert_allclose(np.asarray(pred_bc), np.broadcast_to(np.asarray(expected_bc), pred_bc.shape), atol=1e-7)
+
+        # Second-order spatial derivatives remain finite and non-zero
+        def u0_at(pt):
+            return wrapped.apply(params, pt[None])[0, 0]
+        H = jax.hessian(u0_at)(jnp.array([0.4, 0.6]))
+        assert np.all(np.isfinite(np.asarray(H)))

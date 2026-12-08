@@ -172,8 +172,10 @@ def run_checkpoint(problem: Problem, params, params0=None, ntk0=None, cfg: Optio
                 raise ValueError("needs Problem.apply_fn")
             xd = jnp.asarray(cfg.x_dense)
             u = np.asarray(problem.apply_fn(params, xd), np.float64).reshape(xd.shape[0], -1)
-            e = u - np.asarray(cfg.reference_fn(xd), np.float64).reshape(u.shape)
-            out = {"rel_l2": float(np.linalg.norm(e) / np.linalg.norm(u - e)), "max_abs": float(np.abs(e).max())}
+            ref = np.asarray(cfg.reference_fn(xd), np.float64).reshape(u.shape)
+            e = u - ref
+            denom = max(float(np.linalg.norm(ref)), 1e-30)
+            out = {"rel_l2": float(np.linalg.norm(e) / denom), "max_abs": float(np.abs(e).max())}
             dt = _uniform_1d_step(cfg.x_dense)
             if dt is not None:
                 out["omega"], out["error_amp"] = spectral.amplitude_spectrum(e, dt)

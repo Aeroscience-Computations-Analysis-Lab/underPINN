@@ -41,7 +41,9 @@ from underPINN.pde.burgers import BurgersPDE                       # noqa: E402
 from underPINN.training.parallel import (                          # noqa: E402
     DataParallel,
     make_data_parallel,
+    masked_mean,
     pad_to_multiple,
+    pad_to_multiple_with_mask,
 )
 
 _N_DEV = jax.device_count()
@@ -678,3 +680,39 @@ class TestPadToMultiple:
     def test_rejects_bad_multiple(self):
         with pytest.raises(ValueError):
             pad_to_multiple(jnp.arange(4.0), 0)
+
+
+class TestMaskedExactSharding:
+    def test_pad_to_multiple_with_mask_and_masked_mean(self):
+        x = jnp.arange(10.0).reshape(5, 2)
+        padded, mask = pad_to_multiple_with_mask(x, 4, axis=0)
+        assert padded.shape == (8, 2)
+        assert mask.shape == (8,)
+        np.testing.assert_allclose(float(masked_mean(padded, mask, axis=0)), float(jnp.mean(x)), rtol=1e-6)
+
+    @requires_multi_device
+    def test_shard_with_mask_matches_unpadded_single_device_gradient_exactly(self):
+        dp = make_data_parallel()
+        d = dp.n_devices
+        n_r = 12 * d + 3  # deliberately non-divisible
+        params, batch, _ = _problem(n_r=n_r, n_i=16, n_b=16)
+        x_r, t_r, *_ = batch
+        model = MLP(layers=[2, 16, 16, 1])
+        pde = BurgersPDE(model, nu=0.01)
+
+        def unsharded_loss(p, xr, tr):
+            return jnp.mean(pde.residual(p, jnp.stack([xr, tr], axis=1)) ** 2)
+
+        def sharded_loss(p, xr, tr, m):
+            res2 = pde.residual(p, jnp.stack([xr, tr], axis=1)) ** 2
+            return masked_mean(res2, m, axis=0)
+
+        ref_val, ref_grad = jax.value_and_grad(unsharded_loss)(params, x_r, t_r)
+        xr_s, m_s = dp.shard_with_mask(x_r)
+        tr_s, _ = dp.shard_with_mask(t_r)
+        par_val, par_grad = jax.jit(jax.value_and_grad(sharded_loss))(
+            dp.replicate(params), xr_s, tr_s, m_s
+        )
+        assert float(par_val) == pytest.approx(float(ref_val), rel=1e-5, abs=1e-6)
+        for a, b in zip(jax.tree_util.tree_leaves(ref_grad), jax.tree_util.tree_leaves(par_grad)):
+            np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-5, atol=1e-5)

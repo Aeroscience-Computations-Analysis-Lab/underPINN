@@ -16,7 +16,13 @@ See core.py for the Problem contract and each module for its definitions.
 """
 from .advice import Finding, interpret, to_markdown
 from .balance import block_jacobian, gradient_conflict, term_ntk
-from .blocks import LossBlock, problem_from_blocks, problem_from_pinnloss
+from .blocks import (
+    LossBlock,
+    problem_from_blocks,
+    problem_from_operator_loss,
+    problem_from_pinnloss,
+    problem_from_steady_loss,
+)
 from .core import Problem, default_group, flax_hidden_fn, generic_hidden_fn, param_groups
 from .curvature import (effective_dimension, full_hessian, full_hessian_spectrum, gauss_newton_fidelity,
                         jacobi_scaled_spectrum, kappa_top, lanczos, layer_sharpness, sharpness,
@@ -38,7 +44,8 @@ __all__ = [
     # core
     "Problem", "default_group", "flax_hidden_fn", "generic_hidden_fn", "param_groups",
     # problem construction
-    "LossBlock", "problem_from_blocks", "problem_from_pinnloss",
+    "LossBlock", "problem_from_blocks", "problem_from_operator_loss",
+    "problem_from_pinnloss", "problem_from_steady_loss",
     # loss balance
     "block_jacobian", "gradient_conflict", "term_ntk",
     # causality / localisation

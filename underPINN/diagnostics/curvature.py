@@ -54,17 +54,8 @@ def make_gnvp(problem: Problem, params):
     return gnvp, flat
 
 
-def lanczos(matvec: Callable, n: int, k: int, seed: int = 0, mask: Optional[np.ndarray] = None,
-            rademacher: bool = False, dtype=jnp.float32):
-    """k Lanczos steps with full reorthogonalisation. ``matvec`` maps a length-n vector to H v.
-    With ``mask`` the iteration lives in the coordinate subspace (diagonal block of H).
-    Returns (ritz values ascending, weights = squares of first components of Ritz vectors)."""
-    rng = np.random.default_rng(seed)
-    v = rng.choice([-1.0, 1.0], n) if rademacher else rng.standard_normal(n)
-    m = None if mask is None else np.asarray(mask, np.float64)
-    if m is not None:
-        v = v * m
-    v /= np.linalg.norm(v)
+def _lanczos_host(matvec: Callable, n: int, k: int, v: np.ndarray, m: Optional[np.ndarray], dtype):
+    """Host-loop fallback when ``matvec`` is a non-JAX Python/NumPy callable."""
     Q = np.zeros((k, n))
     alphas, betas = [], []
     q = v
@@ -82,8 +73,68 @@ def lanczos(matvec: Callable, n: int, k: int, seed: int = 0, mask: Optional[np.n
             break
         betas.append(b)
         q = w / b
-    nk = len(alphas)
-    T = np.diag(alphas) + np.diag(betas[:nk - 1], 1) + np.diag(betas[:nk - 1], -1)
+    return alphas, betas
+
+
+def lanczos(matvec: Callable, n: int, k: int, seed: int = 0, mask: Optional[np.ndarray] = None,
+            rademacher: bool = False, dtype=jnp.float32):
+    """k Lanczos steps with full reorthogonalisation. ``matvec`` maps a length-n vector to H v.
+    With ``mask`` the iteration lives in the coordinate subspace (diagonal block of H).
+    Executes on-device inside ``jax.lax.while_loop`` for JAX-traceable ``matvec``s
+    (eliminating host-device syncs inside SLQ) and falls back cleanly for plain NumPy callables.
+    Returns (ritz values ascending, weights = squares of first components of Ritz vectors)."""
+    rng = np.random.default_rng(seed)
+    v = rng.choice([-1.0, 1.0], n) if rademacher else rng.standard_normal(n)
+    m = None if mask is None else np.asarray(mask, np.float64)
+    if m is not None:
+        v = v * m
+    v /= np.linalg.norm(v)
+
+    v_j = jnp.asarray(v, dtype=dtype)
+    m_j = None if m is None else jnp.asarray(m, dtype=dtype)
+
+    try:
+        @jax.jit
+        def _run_on_device(q0):
+            Q0 = jnp.zeros((k, n), dtype=dtype)
+            al0 = jnp.zeros((k,), dtype=dtype)
+            be0 = jnp.zeros((k,), dtype=dtype)
+            init = (jnp.asarray(0, dtype=jnp.int32), q0, Q0, al0, be0, jnp.asarray(True))
+
+            def cond_fn(st):
+                j, _, _, _, _, go = st
+                return go & (j < k)
+
+            def body_fn(st):
+                j, q, Q, al, be, _ = st
+                Q_new = Q.at[j].set(q)
+                w = jnp.asarray(matvec(q), dtype=dtype)
+                if m_j is not None:
+                    w = w * m_j
+                a = jnp.dot(q, w)
+                al_new = al.at[j].set(a)
+                w = w - Q_new.T @ (Q_new @ w)
+                w = w - Q_new.T @ (Q_new @ w)
+                b = jnp.linalg.norm(w)
+                stop = (j == k - 1) | (b < 1e-9 * jnp.maximum(1.0, jnp.abs(a)))
+                be_new = be.at[j].set(jnp.where(stop, jnp.asarray(0.0, dtype=dtype), b))
+                q_next = jnp.where(stop, q, w / jnp.maximum(b, jnp.asarray(1e-30, dtype=dtype)))
+                return (j + 1, q_next, Q_new, al_new, be_new, ~stop)
+
+            nk_j, _, _, al_out, be_out, _ = jax.lax.while_loop(cond_fn, body_fn, init)
+            return nk_j, al_out, be_out
+
+        nk_j, al_out, be_out = _run_on_device(v_j)
+        nk = int(nk_j)
+        alphas = np.asarray(al_out[:nk], np.float64)
+        betas = np.asarray(be_out[:max(nk - 1, 0)], np.float64)
+    except (TypeError, jax.errors.TracerArrayConversionError, jax.errors.ConcretizationTypeError):
+        alphas_l, betas_l = _lanczos_host(matvec, n, k, v, m, dtype)
+        nk = len(alphas_l)
+        alphas = np.asarray(alphas_l, np.float64)
+        betas = np.asarray(betas_l[:max(nk - 1, 0)], np.float64)
+
+    T = np.diag(alphas) + np.diag(betas, 1) + np.diag(betas, -1)
     ev, U = np.linalg.eigh(T)
     return ev, U[0] ** 2
 

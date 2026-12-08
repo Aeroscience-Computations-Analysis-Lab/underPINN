@@ -292,3 +292,84 @@ def test_moderate_error_growth_is_flagged():
     ep = {"rel_sq_error": rel, "early": float(np.sqrt(rel[0])), "late": float(np.sqrt(rel[-4:].mean())), "growth": 50}
     f = dg.interpret({"error_profile": ep})
     assert any(g.area == "causality" and g.severity == "medium" for g in f)
+
+
+def test_on_device_lanczos_matches_exact_hessian_and_host_fallback():
+    m, p = _mlp(width=6)
+    prob = dg.problem_from_pinnloss(PINNLoss(m, ConvectionPDE(m, 5.0)), *_pinn_data(n=16))
+    H = dg.full_hessian(prob, p)
+    exact_top = float(np.sort(np.linalg.eigvalsh(H))[::-1][0])
+    lam_max = dg.sharpness(prob, p, k=40, seed=0)
+    np.testing.assert_allclose(lam_max, exact_top, rtol=1e-3)
+
+    # Host fallback for non-JAX NumPy matvec
+    M = np.diag([1.0, 4.0, 9.0, 16.0])
+    ev, _ = dg.lanczos(lambda v: M @ np.asarray(v), 4, 4, seed=0)
+    np.testing.assert_allclose(np.sort(ev), [1.0, 4.0, 9.0, 16.0], rtol=1e-5)
+
+
+def test_problem_adapters_steady_and_operator_match_losses():
+    from underPINN.losses.operator_loss import OperatorLoss
+    from underPINN.losses.steady_loss import SteadyLoss
+    from underPINN.nn.operators import FNO1D
+    from underPINN.pde.burgers_grid import BurgersGrid1D
+    from underPINN.pde.heat import SteadyHeatPDE
+
+    # SteadyLoss adapter
+    m, p = _mlp(d_in=2, width=8)
+    pde_s = SteadyHeatPDE(m, source_fn=lambda x, y: 2.0 * (jnp.pi ** 2) * jnp.sin(jnp.pi * x) * jnp.sin(jnp.pi * y))
+    loss_s = SteadyLoss(m, pde_s, bc_weight=5.0)
+    xy_r = jax.random.uniform(jax.random.PRNGKey(0), (20, 2))
+    xy_b = jnp.array([[0.0, 0.5], [1.0, 0.5], [0.5, 0.0], [0.5, 1.0]])
+    u_b = jnp.zeros((4,))
+    total_s, _ = loss_s(p, xy_r, xy_b, u_b)
+    prob_s = dg.problem_from_steady_loss(loss_s, xy_r, xy_b, u_b)
+    np.testing.assert_allclose(float(prob_s.loss(p)), float(total_s), rtol=1e-5)
+    assert prob_s.check_rho(p) < 1e-5
+
+    # OperatorLoss adapter (with data_mask)
+    fno = FNO1D(modes1=4, width=8, depth=2, channels_last_proj=16, out_channels=1)
+    x_in = jnp.ones((2, 16, 2))
+    p_fno = fno.init(jax.random.PRNGKey(1), x_in)
+    u_tgt = jnp.zeros((2, 16, 1))
+    mask = jnp.ones((16,)).at[0].set(0.0)
+    loss_op = OperatorLoss(fno.apply, BurgersGrid1D(fno, dt=0.01, dx=1.0 / 16), data_mask=mask)
+    total_op, _ = loss_op(p_fno, x_in, u_tgt, pde_weight=0.5)
+    prob_op = dg.problem_from_operator_loss(loss_op, x_in, u_tgt, pde_weight=0.5)
+    np.testing.assert_allclose(float(prob_op.loss(p_fno)), float(total_op), rtol=1e-5)
+    assert prob_op.check_rho(p_fno) < 1e-4
+
+
+def test_diagnostics_callback_wired_into_steady_solver(tmp_path):
+    from underPINN.callbacks.diagnostics import DiagnosticsCallback
+    from underPINN.core.config import TrainingConfig
+    from underPINN.losses.steady_loss import SteadyLoss
+    from underPINN.pde.heat import SteadyHeatPDE
+    from underPINN.solver.steady_solver import SteadySolver
+
+    m, _ = _mlp(d_in=2, width=8)
+    pde = SteadyHeatPDE(m, source_fn=lambda x, y: 2.0 * (jnp.pi ** 2) * jnp.sin(jnp.pi * x) * jnp.sin(jnp.pi * y))
+    loss = SteadyLoss(m, pde, bc_weight=10.0)
+    solver = SteadySolver(m, pde, loss, lr=1e-3)
+    solver.init(jax.random.PRNGKey(0))
+
+    xy_r = jax.random.uniform(jax.random.PRNGKey(1), (32, 2))
+    xy_b = jnp.array([[0.0, 0.5], [1.0, 0.5], [0.5, 0.0], [0.5, 1.0]])
+    u_b = jnp.zeros((4,))
+    prob = dg.problem_from_steady_loss(loss, xy_r, xy_b, u_b, hidden_fn=dg.flax_hidden_fn(m))
+
+    diag_dir = str(tmp_path / "diag_cb")
+    cb = DiagnosticsCallback(
+        prob,
+        every=2,
+        out_dir=diag_dir,
+        checkpoint_cfg=dg.Config(lanczos_k=6, slq_k=6, slq_probes=1, n_ntk=8, n_dir=2, n_alpha=9, layer_k=4),
+        verbose=False,
+    )
+    tc = TrainingConfig(epochs=5, batch_r=16, batch_b=4, log_every=5, callbacks=[cb])
+    solver.train(xy_r, xy_b, u_b, config=tc)
+
+    assert cb.monitor is not None and len(cb.monitor.rec["step"]) >= 3
+    assert cb.final_report is not None and "findings" in cb.final_report
+    assert (tmp_path / "diag_cb" / "monitor.npz").exists()
+    assert (tmp_path / "diag_cb" / "findings_0000004.md").exists()

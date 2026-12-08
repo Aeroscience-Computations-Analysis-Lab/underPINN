@@ -192,11 +192,25 @@ columns of `points`. For underPINN's `PINNLoss`, one call reproduces the trainin
 
 ```python
 problem = dg.problem_from_pinnloss(loss, x_r, t_r, x_i, u_i, x_b, t_b, u_b)
+# For SteadyLoss or OperatorLoss:
+problem = dg.problem_from_steady_loss(steady_loss, xy_r, xy_b, u_b)
+problem = dg.problem_from_operator_loss(op_loss, x_input, u_target, pde_weight=1.0)
 ```
 
-This handles the IC, BC, initial-velocity (`ic_velocity_weight`) and periodic
-(`periodic_length`) terms. RBA and weight regularisation are not sums of fixed squares; they
-are left out with a warning.
+To record `TrainingMonitor` and run `run_checkpoint` automatically from any solver's
+`TrainingConfig`, pass `DiagnosticsCallback`:
+
+```python
+from underPINN.callbacks import DiagnosticsCallback
+
+cb = DiagnosticsCallback(problem, every=200, out_dir="outputs/run/diag")
+solver.train(*data, config=TrainingConfig(epochs=5000, callbacks=[cb]))
+```
+
+`problem_from_pinnloss` handles 1-D or multi-dimensional spatial inputs, IC, BC,
+initial-velocity (`ic_velocity_weight`), and periodic (`periodic_length`) terms.
+RBA and weight regularisation are not sums of fixed squares; they are left out with a
+warning.
 
 Blocks also enable the per-term NTK (`term_ntk`, see *Loss balance, causality and
 localisation* below).
@@ -383,7 +397,9 @@ For **P ≤ `full_hessian_max`** (default 3000), everything is exact: the dense 
 spectrum, the Jacobi scaling and {math}`2J^\top J`. Above that limit only Hessian-vector
 products are used, never a P×P matrix:
 
-- Lanczos with full reorthogonalisation gives the top eigenvalues and spectral norms.
+- Lanczos with full reorthogonalisation gives the top eigenvalues and spectral norms
+  (executed on-device via `jax.lax.while_loop` for JAX-traceable operators, with a
+  clean host fallback for NumPy callables).
 - Stochastic Lanczos quadrature gives {math}`n_\epsilon`, and its spread over probes is
   reported as `n_eff_std`.
 

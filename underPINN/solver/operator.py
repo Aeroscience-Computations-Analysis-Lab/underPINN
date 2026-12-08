@@ -58,6 +58,7 @@ class OperatorSolver(BaseSolver):
         self.loss_hist: list = []
         self.data_hist: list = []
         self.pde_hist: list = []
+        self.val_rel_l2_hist: list = []
 
         self._step = self._build_step()
 
@@ -82,6 +83,22 @@ class OperatorSolver(BaseSolver):
             return jnp.full((n,), self.pde_weight)
         return self.pde_weight * jnp.minimum(1.0, (eps + 1) / self.pde_warmup_epochs)
 
+    def _eval_val_rel_l2(self, val_data) -> float:
+        x_val = jnp.asarray(val_data[0])
+        u_val = jnp.asarray(val_data[1])
+        m_val = x_val if len(val_data) < 3 or val_data[2] is None else jnp.asarray(val_data[2])
+        pred = self.loss.predict_fn(self.params, m_val)
+        err = pred - u_val
+        mask = getattr(self.loss, "data_mask", None)
+        if mask is not None:
+            mb = mask.reshape((1,) + mask.shape + (1,))
+            num = jnp.sqrt(jnp.sum((err ** 2) * mb))
+            den = jnp.sqrt(jnp.sum((u_val ** 2) * mb))
+        else:
+            num = jnp.linalg.norm(err)
+            den = jnp.linalg.norm(u_val)
+        return float(num / jnp.maximum(den, 1e-30))
+
     def train(
         self,
         x_input,
@@ -91,18 +108,21 @@ class OperatorSolver(BaseSolver):
         batch_size: int = 32,
         seed: int = 0,
         config: TrainingConfig = None,
+        val_data=None,
     ) -> None:
         """Train on a fixed, device-resident pool of (input, target) pairs.
 
         Parameters
         ----------
-        x_input    : ``(N, ...)`` PDE-facing input windows (supplies
-                     ``u_prev``/``nu`` to the grid residual).
-        u_target   : ``(N, ...)`` ground-truth next frames.
+        x_input     : ``(N, ...)`` PDE-facing input windows (supplies
+                      ``u_prev``/``nu`` to the grid residual).
+        u_target    : ``(N, ...)`` ground-truth next frames.
         model_input : ``(N, ...)`` model-facing input, if it differs from
-                     ``x_input`` (CViT's ``(T, Nx, Ny, C)`` window). Defaults
-                     to ``x_input``.
-        config     : :class:`TrainingConfig` — preferred production path.
+                      ``x_input`` (CViT's ``(T, Nx, Ny, C)`` window). Defaults
+                      to ``x_input``.
+        config      : :class:`TrainingConfig` — preferred production path.
+        val_data    : optional ``(x_val, u_val)`` or ``(x_val, u_val, model_val)``
+                      validation tuple evaluated periodically for relative L2.
         """
         if config is not None:
             data_parallel = config.data_parallel
@@ -199,6 +219,10 @@ class OperatorSolver(BaseSolver):
                     ep = (outer + 1) * n_scan - 1
                     logs = {"loss": float(losses[-1]), "data": float(dls[-1]),
                            "pde": float(pls[-1])}
+                    if val_data is not None and (outer % max(1, n_outer // 10) == 0 or outer == n_outer - 1):
+                        val_l2 = self._eval_val_rel_l2(val_data)
+                        self.val_rel_l2_hist.append(val_l2)
+                        logs["val_rel_l2"] = val_l2
 
                     if not callbacks and outer % max(1, n_outer // 10) == 0:
                         elapsed = time.time() - start
@@ -264,6 +288,11 @@ class OperatorSolver(BaseSolver):
                 self.pde_hist.append(float(pl))
 
                 logs = {"loss": float(loss), "data": float(dl), "pde": float(pl)}
+                log_every = config.log_every if config is not None else 10
+                if val_data is not None and ((ep_offset + ep) % max(1, log_every) == 0 or ep == epochs - 1):
+                    val_l2 = self._eval_val_rel_l2(val_data)
+                    self.val_rel_l2_hist.append(val_l2)
+                    logs["val_rel_l2"] = val_l2
 
                 if not callbacks and (ep_offset + ep) % 10 == 0:
                     elapsed = time.time() - start
@@ -287,6 +316,11 @@ class OperatorSolver(BaseSolver):
             "data": self.data_hist[-1] if self.data_hist else float("nan"),
             "pde": self.pde_hist[-1] if self.pde_hist else float("nan"),
         }
+        if val_data is not None:
+            val_l2 = self._eval_val_rel_l2(val_data)
+            if not self.val_rel_l2_hist or self.val_rel_l2_hist[-1] != val_l2:
+                self.val_rel_l2_hist.append(val_l2)
+            final_logs["val_rel_l2"] = val_l2
         elapsed = time.time() - start
         _n_ep = len(self.loss_hist) - _n_start
         for cb in callbacks:
@@ -426,6 +460,24 @@ class DeepONetSolver(BaseSolver):
         x_sensors = jnp.asarray(x_sensors)
         N = u_pool.shape[0]
 
+        _restart = None
+        _ep_resume = 0
+        if (config is not None and getattr(config, "out_dir", "")
+                and getattr(config, "save_restart_every", 0) > 0):
+            from underPINN.utils.restart import RestartManager
+            _restart = RestartManager(config.out_dir,
+                                      save_every=config.save_restart_every, cfg=None)
+            _ep_resume, self.params, self.state, hists = \
+                _restart.maybe_restore(self.params, self.state)
+            if _ep_resume > 0:
+                for attr, hk in (("loss_hist", "loss_hist"),
+                                ("ics_hist", "ics_hist"),
+                                ("bcs_hist", "bcs_hist"),
+                                ("res_hist", "res_hist")):
+                    saved = hists.get(hk, [])
+                    if saved:
+                        getattr(self, attr).extend(saved)
+
         # ── Data parallelism. The sampled IC functions, residual functions and
         # their residual points are paired per sample and split together; the
         # sensor locations and BC points are shared by every sample and stay
@@ -440,11 +492,15 @@ class DeepONetSolver(BaseSolver):
         dp = make_data_parallel(
             active=data_parallel, n_devices=data_parallel_devices)
         self.params, self.state = dp.prepare(
-            self.params, self.state, {"batch_i (samples per step)": batch_size})
+            self.params, self.state,
+            {"batch_i (samples per step)": batch_size, "n_r (residual points per step)": n_r})
         key = jax.random.PRNGKey(seed)
         start = time.time()
         _t_first = None
         _n_start = len(self.loss_hist)
+        ep_offset = len(self.loss_hist)
+        if _ep_resume > 0:
+            epochs = max(0, epochs - _ep_resume)
 
         try:
             for ep in range(epochs):
@@ -452,16 +508,16 @@ class DeepONetSolver(BaseSolver):
                 key, k1, k2, k3, k4 = jax.random.split(key, 5)
 
                 idx_ic = safe_choice(k1, N, batch_size)
-                idx_r = safe_choice(k2, N, batch_size)
-                x_r = jax.random.uniform(k3, (batch_size,), minval=x_range[0],
+                idx_r = safe_choice(k2, N, n_r)
+                x_r = jax.random.uniform(k3, (n_r,), minval=x_range[0],
                                         maxval=x_range[1])
-                t_r = jax.random.uniform(k4, (batch_size,), minval=t_range[0],
+                t_r = jax.random.uniform(k4, (n_r,), minval=t_range[0],
                                         maxval=t_range[1])
                 xt_r = jnp.stack([x_r, t_r], axis=1)
-                w = self._warmup_weight(ep)
+                w = self._warmup_weight(ep_offset + ep)
 
-                u_ic_b, u_r_b, xt_r_b = dp.shard_all(
-                    (u_pool[idx_ic], u_pool[idx_r], xt_r))
+                u_ic_b = dp.shard(u_pool[idx_ic])
+                u_r_b, xt_r_b = dp.shard_all((u_pool[idx_r], xt_r))
 
                 self.params, self.state, loss, ics_l, bcs_l, res_l = self._step(
                     self.params, self.state,
@@ -479,14 +535,20 @@ class DeepONetSolver(BaseSolver):
                 logs = {"loss": float(loss), "ics": float(ics_l),
                        "bcs": float(bcs_l), "res": float(res_l)}
 
-                if not callbacks and ep % 500 == 0:
+                if not callbacks and (ep_offset + ep) % 500 == 0:
                     elapsed = time.time() - start
-                    print(f"Epoch {ep:5d} | Loss {float(loss):.3e} | "
+                    print(f"Epoch {ep_offset + ep:5d} | Loss {float(loss):.3e} | "
                          f"ICS {float(ics_l):.3e} | BCS {float(bcs_l):.3e} | "
                          f"RES {float(res_l):.3e} | Time {elapsed:.2f}s")
 
                 for cb in callbacks:
-                    cb.on_epoch_end(ep, logs)
+                    cb.on_epoch_end(ep_offset + ep, logs)
+
+                if _restart is not None:
+                    _restart.maybe_save(
+                        ep_offset + ep, self.params, self.state,
+                        {"loss_hist": self.loss_hist, "ics_hist": self.ics_hist,
+                         "bcs_hist": self.bcs_hist, "res_hist": self.res_hist})
         except StopIteration:
             pass
 
@@ -503,6 +565,9 @@ class DeepONetSolver(BaseSolver):
         if not callbacks:
             print(f"Training complete — final loss {final_logs['loss']:.3e} | "
                  f"{fmt_train_time(elapsed, _t_first, _n_ep)}")
+
+        if _restart is not None:
+            _restart.done()
 
     def _build_step(self):
         loss_fn = self.loss

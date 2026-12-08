@@ -64,8 +64,10 @@ class Pipe:
 * - `nn/`
   - `MLP`, `GatedMLP`, `FourierMLP`, `FBPINN`, `StackedFBPINN` (FBPINN laid out for
     model parallelism), `HybridAttention`, `SimpleGate`; `ChebyKAN`, `BSplineKAN`
-    (PIKANs), `PirateNet`, `PINNsFormer`, `PINNMamba`, `PeriodicInput`;
-    `FNO1D`, `FNO2D`, `DeepONet1D`, `CViT`, `factory.py` (single model-building path)
+    (PIKANs), `PirateNet`, `PINNsFormer`, `PINNMamba`, `PeriodicInput`,
+    `HardConstraintWrapper`; `FNO1D`, `FNO2D`, `FNO3D`, `DeepONet1D`, `PODDeepONet`,
+    `CViT`, `DivergenceFree2D`, `DivergenceFree3D`, `spectral_ops.py`, `factory.py`
+    (single model-building path)
 * - `pde/`
   - Burgers, Wave, Helmholtz, Heat, N-S 2-D/3-D (steady + unsteady), Carreau N-S,
     k-ε, Euler (2-D ramp + 1-D Sod/Toro3), ODE, operator-grid residuals; convection,
@@ -74,26 +76,30 @@ class Pipe:
   - `FBPINNSolver`, `SteadySolver`, `ODESolver`, `LDCSolver`, `RANSSolver`,
     `OperatorSolver`, `DeepONetSolver`
 * - `losses/`
-  - `PINNLoss` (RBA, periodic BC, initial velocity), `ODELoss`, `SteadyLoss`, `OperatorLoss`, `DeepONetLoss`
+  - `PINNLoss` (RBA, periodic BC, initial velocity), `ODELoss`, `SteadyLoss`,
+    `OperatorLoss` (`rollout_loss`), `DeepONetLoss`
 * - `callbacks/`
-  - `ConsoleLogger`, `EarlyStopping`, `ModelCheckpoint`
+  - `ConsoleLogger`, `EarlyStopping`, `ModelCheckpoint`, `DiagnosticsCallback`
 * - `geometry/`
   - `Interval`, `Rectangle`, `NACAAirfoil`, `Cylinder2D`, `Pipe`, `BulgeGeometry`,
     `Ramp`, `Composite`, `ShapelyGeom`
 * - `training/`
   - `rar_d_resample`, `rar_d_resample_split` (RAR-D adaptive collocation);
-    `train_gauss_newton` (L-M-damped Gauss-Newton / natural-gradient training);
-    `make_data_parallel`, `data_parallel_from_cfg` (data parallelism);
-    `make_model_parallel`, `model_parallel_from_cfg` (FBPINN model parallelism);
-    `causal_pde_loss`, `grad_norm_weights`, `ema_update`, `lbfgs_refine` (training
+    `train_gauss_newton`, `train_gauss_newton_cg` (dense and matrix-free CG
+    L-M-damped Gauss-Newton / natural-gradient training);
+    `make_data_parallel`, `data_parallel_from_cfg`, `pad_to_multiple_with_mask`,
+    `masked_mean` (data parallelism); `make_model_parallel`, `model_parallel_from_cfg`
+    (FBPINN model parallelism); `causal_pde_loss`, `grad_norm_weights`, `ema_update`,
+    `lbfgs_refine`, `pcgrad_combine`, `al_init` / `al_loss` / `al_update` (training
     strategies)
 * - `diagnostics/`
   - `Problem` adapter, `TrainingMonitor`, `run_checkpoint` + `Config`; curvature (sharpness,
-    effective dimension, κ₁₀, Gauss–Newton fidelity), residual NTK, loss slices,
-    representation (erank, probes, CKA), output-layer refit and refit-pruning, error spectra,
-    modal analysis; loss blocks (`problem_from_blocks`, `problem_from_pinnloss`), loss
-    balance, causality and localisation profiles, N-D spectral error, rule-based findings
-    (`interpret`) — see {doc}`diagnostics`
+    effective dimension, κ₁₀, Gauss–Newton fidelity, on-device Lanczos), residual NTK,
+    loss slices, representation (erank, probes, CKA), output-layer refit and refit-pruning,
+    error spectra, modal analysis; loss blocks (`problem_from_blocks`,
+    `problem_from_pinnloss`, `problem_from_steady_loss`, `problem_from_operator_loss`),
+    loss balance, causality and localisation profiles, N-D spectral error, rule-based
+    findings (`interpret`) — see {doc}`diagnostics`
 * - `config/`
   - `load_config`, `generate_sweep_configs`, `cfg_get`
 * - `runner/`
@@ -120,12 +126,13 @@ underPINN/
 │   ├── mlp.py             # MLP, FourierMLP
 │   ├── fbpinn.py          # FBPINN (domain-decomposed network), StackedFBPINN
 │   ├── attention.py       # HybridAttention, SimpleGate
-│   ├── embeddings.py      # Fourier / positional embeddings, PeriodicInput
+│   ├── embeddings.py      # Fourier / positional embeddings, PeriodicInput, HardConstraintWrapper
 │   ├── kan.py             # ChebyKAN, BSplineKAN (PIKANs), refine_bspline_kan
 │   ├── pirate.py          # PirateNet, pirate_output_init
 │   ├── sequence.py        # PINNsFormer, PINNMamba (pseudo-time sequence models)
 │   ├── subdomain.py       # SubdomainNetwork
-│   ├── operators.py       # FNO1D, FNO2D, DeepONet1D, CVit, cvit_grid_predict
+│   ├── operators.py       # FNO1D/2D/3D (Tucker TFNO), DeepONet1D, PODDeepONet, CVit
+│   ├── spectral_ops.py    # Fourier derivatives, 2/3 dealiasing, Leray projection, DivergenceFree2D/3D
 │   └── factory.py         # build_model / network_config — single model-building path
 │
 ├── pde/
@@ -171,13 +178,14 @@ underPINN/
 │   ├── loss.py              # PINNLoss  (optional RBA, periodic BC, initial velocity)
 │   ├── ode_loss.py          # ODELoss
 │   ├── steady_loss.py       # SteadyLoss
-│   └── operator_loss.py     # OperatorLoss (data+PDE+warmup+RBA), DeepONetLoss
+│   └── operator_loss.py     # OperatorLoss (L2/L1/rel_L2/H1), DeepONetLoss, rollout_loss
 │
 ├── callbacks/
 │   ├── base.py               # Callback ABC
 │   ├── logging.py            # ConsoleLogger
 │   ├── early_stopping.py     # EarlyStopping
-│   └── checkpoint.py         # ModelCheckpoint  (save best model during training)
+│   ├── checkpoint.py         # ModelCheckpoint  (save best model during training)
+│   └── diagnostics.py        # DiagnosticsCallback  (wire TrainingMonitor + run_checkpoint)
 │
 ├── runner/                   # CLI dispatch only — runner logic lives in examples/
 │   ├── dispatch.py           # _REGISTRY: problem → (script path, fn name)
@@ -187,14 +195,14 @@ underPINN/
 │
 ├── training/
 │   ├── resample.py           # rar_d_resample, rar_d_resample_split  (RAR-D adaptive collocation)
-│   ├── natural_gradient.py   # train_gauss_newton  (L-M-damped Gauss-Newton / natural gradient)
-│   ├── parallel.py           # DataParallel  (split batches across devices)
-│   ├── strategies.py         # causal_pde_loss, grad_norm_weights, lbfgs_refine
+│   ├── natural_gradient.py   # train_gauss_newton, train_gauss_newton_cg (dense & matrix-free CG LM-GN)
+│   ├── parallel.py           # DataParallel, shard_with_mask, masked_mean
+│   ├── strategies.py         # causal_pde_loss, grad_norm_weights, lbfgs_refine, pcgrad_combine, ALM
 │   └── model_parallel.py     # ModelParallel  (split FBPINN subdomains across devices)
 │
 ├── diagnostics/              # method-agnostic training & network diagnostics
 │   ├── core.py               # Problem adapter, param_groups, flax_hidden_fn, generic_hidden_fn
-│   ├── blocks.py             # LossBlock, problem_from_blocks, problem_from_pinnloss
+│   ├── blocks.py             # LossBlock, problem_from_{blocks,pinnloss,steady_loss,operator_loss}
 │   ├── balance.py            # gradient_conflict, term_ntk, block_jacobian
 │   ├── profile.py            # residual / error profiles, causal weights, concentration
 │   ├── monitor.py            # TrainingMonitor, best_so_far, iterations_to

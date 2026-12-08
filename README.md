@@ -18,15 +18,16 @@ underPINN is a research-grade PINN engine that combines classical collocation-ba
 - **ChebyKAN / BSplineKAN (PIKANs)** — Kolmogorov–Arnold networks with a learnable 1-D function on every edge: a Chebyshev series in `tanh x` (cPIKAN, `network.type: chebykan`) or B-splines plus a SiLU base (`network.type: kan`). Same `layers=[in, …, out]` contract as `MLP`; `refine_bspline_kan` refits a checkpoint onto a finer spline grid between runs
 - **PirateNet** — residual adaptive network (Wang et al., JMLR 2024; `network.type: piratenet`): Fourier features, U/V gates and residual blocks whose skip weights α start at 0, so the network starts linear in its features and switches depth on during training; random weight factorisation on every layer. `pirate_output_init` fits the output layer to the initial condition by least squares
 - **PINNsFormer / PINNMamba** — sequence models over a short pseudo-time window built inside the network: a transformer encoder–decoder with wavelet activations (Zhao et al., ICLR 2024; `network.type: pinnsformer`) or Mamba selective state-space blocks (Xu et al., ICML 2025; `network.type: pinnmamba`). Both keep the point contract `(N, D) → (N, out)`, so every PDE, loss and solver works unchanged. PINNMamba is memory-heavy: about 3.3 GB of XLA temporaries per step for the Burgers config at `batch_r: 2048`
-- **PeriodicInput** — wraps any network so chosen coordinates enter as `(cos, sin)`; the result is exactly periodic in them, derivatives included, so periodic boundary conditions hold by construction
+- **PeriodicInput & HardConstraintWrapper** — `PeriodicInput` embeds chosen coordinates as `(cos, sin)` for exact periodicity; `HardConstraintWrapper` enforces Dirichlet boundary/initial conditions to machine precision via `g(x) + d(x) * N_θ(x)`
 
 ### Neural Operators (PINO / DeepONet / CViT)
 Unlike the point networks above (one collocation point in, one value out), these map an entire **function** — sampled on a grid or at sensors — to another function, so one trained model generalizes across a *distribution* of ICs / PDE parameters instead of re-solving from scratch each time.
-- **FNO1D / FNO2D** — Fourier Neural Operator (Li et al., 2020): truncated-spectrum convolution (`SpectralConv1d`/`SpectralConv2d`) + a pointwise skip path per stage; `padding` zero-pads non-periodic (Dirichlet) domains before the FFT and trims after
-- **DeepONet1D** — branch/trunk operator (Lu et al., 2021): `s(u)(y) = branch(u) · trunk(y)`; reuses `MLP`/`GatedMLP` for both sub-networks
-- **CViT** — Continuous Vision Transformer for Operator Learning (Wang et al., ICLR 2025): patch embed → learned sincos positions → latent time-aggregation → self-attention encoder → cross-attention decoder that queries continuous coordinates; `cvit_grid_predict` queries it on a regular grid (with a scaled-increment prediction trick) so it can pair with the same finite-difference residual used by FNO2D
-- Selectable via `network.type: fno1d | fno2d | deeponet | cvit` in any case's YAML — registered once in `underPINN/nn/factory.py`
-- Trained with `OperatorLoss` (data MSE + weighted PDE grid-residual, optional warmup + RBA) or `DeepONetLoss` (IC/BC + autodiff residual, no full-field ground truth needed) via `OperatorSolver` / `DeepONetSolver` — see the six examples under `examples/operators/`
+- **FNO1D / FNO2D / FNO3D (with optional Tucker TFNO)** — Fourier Neural Operator (Li et al., 2020): truncated-spectrum convolutions (`SpectralConv1d`/`2d`/`3d`, even or odd grid sizes, arbitrary channel widths, optional `factorization="tucker"` compression) + pointwise skip paths; `padding` zero-pads non-periodic domains
+- **DeepONet1D & PODDeepONet** — branch/trunk operator (Lu et al., 2021): `s(u)(y) = branch(u) · trunk(y)` with scalar or multi-output (`out_dim > 1`) fields and optional bias, plus `PODDeepONet` (`compute_pod_basis`) projecting onto an empirical orthonormal SVD basis for grids or STL point clouds
+- **DivergenceFree2D / DivergenceFree3D & Spectral Calculus** — `underPINN.nn.spectral_ops` provides exact Fourier differentiation, Orszag 2/3-rule dealiasing, and differentiable Helmholtz–Hodge / Leray projection (`leray_project_2d`/`3d`) enforcing $\nabla\cdot\mathbf{u}=0$ to machine precision
+- **CViT** — Continuous Vision Transformer for Operator Learning (Wang et al., ICLR 2025): patch embed → learned sincos positions → latent time-aggregation → self-attention encoder → cross-attention decoder that queries continuous coordinates; `cvit_grid_predict` queries it on a regular grid (supporting scalar and multi-channel fields with a scaled-increment prediction trick) so it can pair with the same finite-difference residual used by FNO2D
+- Selectable via `network.type: fno1d | fno2d | fno3d | deeponet | cvit` in any case's YAML — registered once in `underPINN/nn/factory.py`
+- Trained with `OperatorLoss` (`"l2"`, `"l1"`, `"rel_l2"`, `"h1"`, `"rel_h1"` Parseval Sobolev loss + weighted PDE grid/spectral residual, optional warmup, RBA, and `data_mask`), `rollout_loss(..., pushforward=True)` for multi-step autoregressive training, or `DeepONetLoss` (IC/BC + autodiff residual, no full-field ground truth needed) via `OperatorSolver` (with optional `val_data` tracking) / `DeepONetSolver` (independent `n_r` + `RestartManager`) — see the six examples under `examples/operators/`
 
 ### Training
 - **`lax.scan` fused kernels** — fuse N gradient steps into a single XLA kernel, eliminating Python dispatch between epochs; delivers 50–500× less overhead on GPU compared to a Python for-loop
@@ -35,7 +36,9 @@ Unlike the point networks above (one collocation point in, one value out), these
 - **RAR/RAD shock-focused resampling** — `rad_resample` (Wu et al., 2023; `p ∝ r^k/E[r^k] + c`) refreshes the interior pool toward shocks/contacts in the compressible cases (`ramp`, `sod_shock`, `toro3`); config knobs `rar_period`, `rar_candidates`, `rar_k`, `rar_c`
 - **QR-DEIM-R adaptive collocation resampling** — `qr_deim_resample` (`underPINN/utils/sampling.py`): column-pivoted-QR DEIM anchors (Chaturantabut & Sorensen, 2010; Drmac & Gugercin, 2016) plus a leverage-score-weighted randomized fill (Drineas, Mahoney & Muthukrishnan, 2006) — selects points *deterministically well-spread* across every high-residual region instead of RAD's magnitude-proportional random draw, which can cluster redundantly on one narrow shock spike; `O(n_candidates × r0)` throughout, no dense `(n_candidates, n_keep)` matrix ever formed
 - **Artificial viscosity for shocks** — global Laplacian dissipation `−ε∇²U` on the conserved variables in the compressible Euler cases; ε can be **fixed** (`art_visc`) or **learned** as `ε = softplus(log_av)` jointly with the network (`trainable_visc: true`). When learned, the parameters become a `{"net", "log_av"}` pytree optimized by a single `optax` chain, so `log_av` currently shares the network's optimizer, learning rate and cosine schedule
-- **Gauss-Newton / natural-gradient training** — `underPINN.training.train_gauss_newton`: Levenberg-Marquardt-damped Gauss-Newton second-order optimizer (`(JᵀJ + λI)Δθ = Jᵀr`, trust-region damping adapted step-to-step) as an alternative to Adam; explicit dense solve is `O(n_params³)` per step, so it is scoped to small networks (low hundreds to a few thousand parameters) — not a replacement for underPINN's Adam-based solvers on the large 3-D / compressible-flow benchmarks, where L-BFGS refinement after Adam (`lbfgs_refine`, below) is the scalable second-order option instead
+- **Gauss-Newton / natural-gradient training** — `underPINN.training.train_gauss_newton` (dense augmented-least-squares LM for small networks) and **`train_gauss_newton_cg`** (matrix-free preconditioned Conjugate Gradient LM with Rademacher diagonal preconditioning, Marquardt damping, and Nielsen trust-region control, scaling in `O(P + M)` memory to large networks and preserving `float64` when enabled)
+- **Conflict-free gradients & Augmented Lagrangian** — `pcgrad_combine` projects conflicting per-term gradients onto normal planes inside `@jax.jit`; `al_init` / `al_loss` / `al_update` replace hand-tuned penalty weights with convergent dual-multiplier updates
+- **Masked exact multi-device sharding** — `DataParallel.shard_with_mask` + `masked_mean` eliminate row-duplication bias on non-divisible batch sizes so sharded gradients match single-device evaluation exactly
 - **Causal training** — `causal_pde_loss` (Wang, Sankaran & Perdikaris 2022): the residual is binned in time and bin *k* is weighted by `exp(−ε Σ_{j<k} L_j)`, so late times only count once early times are resolved
 - **Gradient-norm loss balancing** — `grad_norm_weights` gives `λ_i = Σ_j ‖∇L_j‖ / ‖∇L_i‖` so every weighted term pulls equally; smooth with `ema_update`
 - **L-BFGS refinement** — `lbfgs_refine`: optax L-BFGS with a zoom line search on a fixed loss, the usual finishing phase after Adam; stops on an iteration count, a time budget (compilation excluded), stagnation or a non-finite loss, and returns the best iterate
@@ -44,7 +47,7 @@ Unlike the point networks above (one collocation point in, one value out), these
 - **RBA element-wise loss weighting** — residual-based adaptivity assigns per-point weights so that boundary and collocation losses are automatically balanced during training
 - **EarlyStopping** — monitors a metric (default: total loss) and halts training after `patience` epochs without improvement
 - **`TrainingConfig` dataclass** — centralises all hyperparameters with runtime validation; a single object is passed to every solver
-- **Callbacks** — `ConsoleLogger` (prints loss every N epochs), `EarlyStopping` (halts on plateau), `ModelCheckpoint` (saves best model during training); all callbacks fire correctly even inside `lax.scan` loops
+- **Callbacks** — `ConsoleLogger` (prints loss every N epochs), `EarlyStopping` (halts on plateau), `ModelCheckpoint` (saves best model during training), and **`DiagnosticsCallback`** (wires `TrainingMonitor` + end-of-run `run_checkpoint` into any solver); all callbacks fire correctly even inside `lax.scan` loops
 
 ### Restart / Resume
 - **`RestartManager`** saves `params.msgpack`, `opt_state.msgpack`, loss histories, and a `meta.json` to `<out_dir>/restart/` every `save_restart_every` epochs
@@ -124,7 +127,7 @@ Unlike the point networks above (one collocation point in, one value out), these
 - **Representation** — feature conditioning `κ(G_Φ)` (and the operator-mapped `κ(G_DΦ)`), effective rank, saturation, linear probes, CKA, mean-ablation importance
 - **Network design** — exact least-squares **output-layer refit** (float64 SVD; a free check of whether Adam converged the last layer), **refit-pruning** for effective width, off-grid residual ratio
 - **Spectral & modal analysis** — Hann-windowed error/residual spectra and energy below a cutoff; sine-mode error `δa_n` and modal tangent kernel `μ_n` for Dirichlet problems
-- **Loss blocks** — `problem_from_blocks` / `problem_from_pinnloss` build the `Problem` from weighted mean-squared blocks, so loss, `rho` and residual agree by construction (and reproduce a `PINNLoss` exactly)
+- **Loss blocks & adapters** — `problem_from_blocks`, `problem_from_pinnloss`, **`problem_from_steady_loss`**, and **`problem_from_operator_loss`** build the `Problem` from weighted mean-squared blocks, so loss, `rho`, and residual agree by construction (for `PINNLoss`, `SteadyLoss`, and `OperatorLoss`)
 - **Loss balance** — per-term gradient norms, pairwise cosines, step shares and learning-rate-annealing factors (`gradient_conflict`); per-term NTK convergence rates and NTK-balanced weights (`term_ntk`)
 - **Causality & localisation** — residual and error profiles along time with causal weights, residual–error rank correlation (is the residual a usable error indicator?), residual concentration (top-10 % share, Gini, worst points)
 - **N-D spectra** — radially averaged spectra and the resolved bandwidth from `|E(k)|/|U(k)|` on grids of any dimension (`radial_spectrum`, `spectral_error`)
@@ -711,12 +714,13 @@ underPINN/
 │   ├── mlp.py             # MLP, FourierMLP
 │   ├── fbpinn.py          # FBPINN (domain-decomposed network), StackedFBPINN (model-parallel layout)
 │   ├── attention.py       # HybridAttention, SimpleGate
-│   ├── embeddings.py      # Fourier / positional embeddings, PeriodicInput (exact periodicity)
+│   ├── embeddings.py      # Fourier / positional embeddings, PeriodicInput, HardConstraintWrapper
 │   ├── kan.py             # ChebyKAN, BSplineKAN (PIKANs), refine_bspline_kan
 │   ├── pirate.py          # PirateNet, pirate_output_init
 │   ├── sequence.py        # PINNsFormer, PINNMamba (pseudo-time sequence models)
 │   ├── subdomain.py       # SubdomainNetwork
-│   ├── operators.py       # FNO1D, FNO2D, DeepONet1D, CVit, cvit_grid_predict
+│   ├── operators.py       # FNO1D/2D/3D (Tucker TFNO), DeepONet1D, PODDeepONet, CVit
+│   ├── spectral_ops.py    # Fourier derivatives, 2/3 dealiasing, Leray projection, DivergenceFree2D/3D
 │   └── factory.py         # build_model / network_config — single model-building path
 │
 ├── pde/
@@ -762,13 +766,14 @@ underPINN/
 │   ├── loss.py            # PINNLoss  (with optional RBA)
 │   ├── ode_loss.py        # ODELoss
 │   ├── steady_loss.py     # SteadyLoss
-│   └── operator_loss.py   # OperatorLoss (data+PDE+warmup+RBA), DeepONetLoss
+│   └── operator_loss.py   # OperatorLoss (L2/L1/rel_L2/H1), DeepONetLoss, rollout_loss
 │
 ├── callbacks/
 │   ├── base.py            # Callback ABC
 │   ├── logging.py         # ConsoleLogger
 │   ├── early_stopping.py  # EarlyStopping
-│   └── checkpoint.py      # ModelCheckpoint  (save best model during training)
+│   ├── checkpoint.py      # ModelCheckpoint  (save best model during training)
+│   └── diagnostics.py     # DiagnosticsCallback (TrainingMonitor + run_checkpoint)
 │
 ├── runner/                # CLI dispatch only — runner logic lives in examples/
 │   ├── dispatch.py        # _REGISTRY: problem → (script path, fn name)
@@ -778,14 +783,14 @@ underPINN/
 │
 ├── training/
 │   ├── resample.py        # rar_d_resample, rar_d_resample_split  (RAR-D adaptive collocation)
-│   ├── natural_gradient.py # train_gauss_newton — L-M-damped Gauss-Newton / natural-gradient training
-│   ├── parallel.py        # DataParallel  (split batches across devices)
-│   ├── strategies.py      # causal_pde_loss, grad_norm_weights, ema_update, lbfgs_refine
+│   ├── natural_gradient.py # train_gauss_newton (dense), train_gauss_newton_cg (matrix-free CG LM-GN)
+│   ├── parallel.py        # DataParallel, shard_with_mask, masked_mean
+│   ├── strategies.py      # causal_pde_loss, grad_norm_weights, lbfgs_refine, pcgrad_combine, ALM
 │   └── model_parallel.py  # ModelParallel  (split FBPINN subdomains across devices)
 │
 ├── diagnostics/           # method-agnostic training & network diagnostics (docs/diagnostics.md)
 │   ├── core.py            # Problem adapter, param_groups, flax_hidden_fn, generic_hidden_fn
-│   ├── blocks.py          # LossBlock, problem_from_blocks, problem_from_pinnloss
+│   ├── blocks.py          # LossBlock, problem_from_{blocks,pinnloss,steady_loss,operator_loss}
 │   ├── balance.py         # gradient_conflict, term_ntk, block_jacobian
 │   ├── profile.py         # residual / error profiles, causal weights, concentration, correlation
 │   ├── monitor.py         # TrainingMonitor, best_so_far, iterations_to

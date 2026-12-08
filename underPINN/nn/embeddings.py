@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, Callable, Optional
 
 import jax.numpy as jnp
 from flax import linen as nn
@@ -54,3 +54,37 @@ class PeriodicInput(nn.Module):
             if i not in periods:
                 feats.append(2.0 * (x[:, i] - lo[i]) / (hi[i] - lo[i]) - 1.0)
         return self.net(jnp.stack(feats, axis=1))
+
+
+class HardConstraintWrapper(nn.Module):
+    """Exact Dirichlet/IC trial-function wrapper: ``u(x) = g(x) + d(x) * N_theta(x)``.
+
+    Enforces boundary or initial conditions to machine precision by construction,
+    eliminating gradient conflict between soft BC/IC penalties and PDE residuals.
+
+    Parameters
+    ----------
+    net     : underlying Flax module mapping ``(N, D) -> (N, out_dim)``.
+    dist_fn : callable ``x -> d(x)`` returning zero on the constrained manifold
+              (shape ``(N,)`` or ``(N, out_dim)``), e.g. signed/approximate
+              distance functions from :mod:`underPINN.geometry`.
+    lift_fn : optional callable ``x -> g(x)`` reproducing the prescribed boundary/IC
+              values on the manifold (shape ``(N,)`` or ``(N, out_dim)``).
+              Defaults to homogeneous zero when ``None``.
+    """
+    net: nn.Module
+    dist_fn: Callable
+    lift_fn: Optional[Callable] = None
+
+    @nn.compact
+    def __call__(self, x):
+        u_raw = self.net(x)
+        d = jnp.asarray(self.dist_fn(x), dtype=u_raw.dtype)
+        if d.ndim == 1 and u_raw.ndim == 2:
+            d = d[:, None]
+        if self.lift_fn is None:
+            return d * u_raw
+        g = jnp.asarray(self.lift_fn(x), dtype=u_raw.dtype)
+        if g.ndim == 1 and u_raw.ndim == 2:
+            g = g[:, None]
+        return g + d * u_raw

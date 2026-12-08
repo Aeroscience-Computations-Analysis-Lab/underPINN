@@ -25,11 +25,12 @@ re-solving a PDE from scratch.
 """
 from __future__ import annotations
 
-from typing import Callable, Sequence
+from typing import Any, Callable, Optional, Sequence, Tuple
 
 import einops
 import flax.linen as nn
 import jax.numpy as jnp
+import numpy as np
 from einops import rearrange, repeat
 from jax import random
 from jax.nn.initializers import normal as _jax_normal, xavier_uniform
@@ -63,7 +64,6 @@ class SpectralConv1d(nn.Module):
         scale = 1.0 / (in_channels * self.out_channels)
 
         assert self.modes1 <= length // 2 + 1
-        assert length % 2 == 0, "even-length inputs only"
 
         # rfft already drops the conjugate-symmetric half, so (unlike 2-D)
         # there is only one frequency band to learn a kernel for.
@@ -152,10 +152,68 @@ class FNO1D(nn.Module):
 #  FNO2D — 2-D Fourier Neural Operator
 # =============================================================================
 
+def _resolve_tucker_ranks(dims: Sequence[int], rank) -> tuple:
+    out = []
+    for d in dims:
+        if isinstance(rank, float) and rank < 1.0:
+            out.append(max(1, int(round(d * rank))))
+        else:
+            out.append(max(1, min(d, int(rank))))
+    return tuple(out)
+
+
+class _TuckerSpectralWeight(nn.Module):
+    """Complex Tucker-factorized spectral weight contraction for 2-D/3-D FNO bands."""
+    in_channels: int
+    out_channels: int
+    mode_dims: Tuple[int, ...]
+    rank: float = 0.25
+    scale: float = 1e-2
+
+    @nn.compact
+    def __call__(self, x_band: jnp.ndarray) -> jnp.ndarray:
+        r_in, r_out, *r_modes = _resolve_tucker_ranks(
+            (self.in_channels, self.out_channels, *self.mode_dims), self.rank
+        )
+        core_shape = (r_in, r_out, *r_modes)
+        core_r = self.param("core_r", _normal(self.scale), core_shape, jnp.float32)
+        core_i = self.param("core_i", _normal(self.scale), core_shape, jnp.float32)
+        core = core_r + 1j * core_i
+
+        def _cparam(name, rows, cols):
+            std = 1.0 / np.sqrt(max(cols, 1))
+            pr = self.param(f"{name}_r", _normal(std), (rows, cols), jnp.float32)
+            pi = self.param(f"{name}_i", _normal(std), (rows, cols), jnp.float32)
+            return pr + 1j * pi
+
+        u_in = _cparam("u_in", self.in_channels, r_in)
+        u_out = _cparam("u_out", self.out_channels, r_out)
+        u_modes = [
+            _cparam(f"u_m{idx}", m_dim, r_dim)
+            for idx, (m_dim, r_dim) in enumerate(zip(self.mode_dims, r_modes))
+        ]
+
+        # Project input channels -> compressed rank r_in
+        x_r = jnp.einsum("b...c,ca->b...a", x_band, u_in)
+        if len(self.mode_dims) == 2:
+            w_ab = jnp.einsum("adpq,ip,jq->adij", core, u_modes[0], u_modes[1])
+            y_r = jnp.einsum("bija,adij->bijd", x_r, w_ab)
+            return jnp.einsum("bijd,od->bijo", y_r, u_out)
+        if len(self.mode_dims) == 3:
+            w_ab = jnp.einsum(
+                "adpqr,ip,jq,kr->adijk", core, u_modes[0], u_modes[1], u_modes[2]
+            )
+            y_r = jnp.einsum("bijka,adijk->bijkd", x_r, w_ab)
+            return jnp.einsum("bijkd,od->bijko", y_r, u_out)
+        raise ValueError(f"Unsupported number of spectral mode dims: {len(self.mode_dims)}")
+
+
 class SpectralConv2d(nn.Module):
     out_channels: int = 32
     modes1: int = 12
     modes2: int = 12
+    factorization: Optional[str] = None
+    rank: float = 0.25
 
     @nn.compact
     def __call__(self, x):
@@ -166,38 +224,48 @@ class SpectralConv2d(nn.Module):
 
         assert self.modes1 <= height // 2 + 1
         assert self.modes2 <= width // 2 + 1
-        assert height % 2 == 0 and width % 2 == 0  # only tested on even grids
-
-        # Real input -> rfftn, so axis 2 is halved by conjugate symmetry, but
-        # axis 1 still has its wrapped-around negative modes — hence two
-        # kernels: one for the low-frequency corner, one for the negative band.
-        kernel_1_r = self.param(
-            "kernel_1_r", _normal(scale),
-            (in_channels, self.out_channels, self.modes1, self.modes2), jnp.float32)
-        kernel_1_i = self.param(
-            "kernel_1_i", _normal(scale),
-            (in_channels, self.out_channels, self.modes1, self.modes2), jnp.float32)
-        kernel_2_r = self.param(
-            "kernel_2_r", _normal(scale),
-            (in_channels, self.out_channels, self.modes1, self.modes2), jnp.float32)
-        kernel_2_i = self.param(
-            "kernel_2_i", _normal(scale),
-            (in_channels, self.out_channels, self.modes1, self.modes2), jnp.float32)
 
         x_ft = jnp.fft.rfftn(x, axes=(1, 2))
+        out_ft = jnp.zeros(
+            (x.shape[0], x_ft.shape[1], x_ft.shape[2], self.out_channels),
+            dtype=x_ft.dtype,
+        )
+        band1 = x_ft[:, :self.modes1, :self.modes2, :]
+        band2 = x_ft[:, -self.modes1:, :self.modes2, :]
 
-        # zeros_like sizes the spectrum to in_channels, not out_channels — only
-        # safe because every stage runs at uniform `width` channels.
-        out_ft = jnp.zeros_like(x_ft)
-        s1 = jnp.einsum("bijc,coij->bijo",
-                        x_ft[:, :self.modes1, :self.modes2, :],
-                        kernel_1_r + 1j * kernel_1_i)
-        s2 = jnp.einsum("bijc,coij->bijo",
-                        x_ft[:, -self.modes1:, :self.modes2, :],
-                        kernel_2_r + 1j * kernel_2_i)
+        if self.factorization == "tucker":
+            s1 = _TuckerSpectralWeight(
+                in_channels, self.out_channels, (self.modes1, self.modes2),
+                rank=self.rank, scale=scale, name="tucker_1",
+            )(band1)
+            s2 = _TuckerSpectralWeight(
+                in_channels, self.out_channels, (self.modes1, self.modes2),
+                rank=self.rank, scale=scale, name="tucker_2",
+            )(band2)
+        elif self.factorization is None:
+            # Real input -> rfftn, so axis 2 is halved by conjugate symmetry, but
+            # axis 1 still has its wrapped-around negative modes — hence two
+            # kernels: one for the low-frequency corner, one for the negative band.
+            kernel_1_r = self.param(
+                "kernel_1_r", _normal(scale),
+                (in_channels, self.out_channels, self.modes1, self.modes2), jnp.float32)
+            kernel_1_i = self.param(
+                "kernel_1_i", _normal(scale),
+                (in_channels, self.out_channels, self.modes1, self.modes2), jnp.float32)
+            kernel_2_r = self.param(
+                "kernel_2_r", _normal(scale),
+                (in_channels, self.out_channels, self.modes1, self.modes2), jnp.float32)
+            kernel_2_i = self.param(
+                "kernel_2_i", _normal(scale),
+                (in_channels, self.out_channels, self.modes1, self.modes2), jnp.float32)
+            s1 = jnp.einsum("bijc,coij->bijo", band1, kernel_1_r + 1j * kernel_1_i)
+            s2 = jnp.einsum("bijc,coij->bijo", band2, kernel_2_r + 1j * kernel_2_i)
+        else:
+            raise ValueError(f"Unknown factorization: {self.factorization!r}")
+
         out_ft = out_ft.at[:, :self.modes1, :self.modes2, :].set(s1)
         out_ft = out_ft.at[:, -self.modes1:, :self.modes2, :].set(s2)
-        return jnp.fft.irfftn(out_ft, axes=(1, 2))
+        return jnp.fft.irfftn(out_ft, s=(height, width), axes=(1, 2))
 
 
 class FourierStage(nn.Module):
@@ -205,10 +273,15 @@ class FourierStage(nn.Module):
     modes1: int = 12
     modes2: int = 12
     activation: Callable = nn.gelu
+    factorization: Optional[str] = None
+    rank: float = 0.25
 
     @nn.compact
     def __call__(self, x):
-        x_fourier = SpectralConv2d(self.out_channels, self.modes1, self.modes2)(x)
+        x_fourier = SpectralConv2d(
+            self.out_channels, self.modes1, self.modes2,
+            factorization=self.factorization, rank=self.rank,
+        )(x)
         x_local = nn.Conv(self.out_channels, (1, 1))(x)   # pointwise skip path
         return self.activation(x_fourier + x_local)
 
@@ -222,6 +295,8 @@ class FNO2D(nn.Module):
     channels_last_proj : hidden width of the final 2-layer channel-wise MLP
     out_channels       : >1 for non-scalar (vector) fields
     padding            : only for non-periodic inputs; 0 for periodic domains
+    factorization      : ``None`` (dense kernels) or ``"tucker"`` (TFNO)
+    rank               : Tucker rank fraction (< 1.0) or explicit rank (>= 1)
     """
     modes1: int = 12
     modes2: int = 12
@@ -231,6 +306,8 @@ class FNO2D(nn.Module):
     activation: Callable = nn.gelu
     out_channels: int = 1
     padding: int = 0
+    factorization: Optional[str] = None
+    rank: float = 0.25
 
     @nn.compact
     def __call__(self, x: jnp.ndarray) -> jnp.ndarray:
@@ -246,7 +323,10 @@ class FNO2D(nn.Module):
         # authors' public FNO implementation.
         for depthnum in range(self.depth):
             activation = self.activation if depthnum < self.depth - 1 else (lambda z: z)
-            x = FourierStage(self.width, self.modes1, self.modes2, activation)(x)
+            x = FourierStage(
+                self.width, self.modes1, self.modes2, activation,
+                factorization=self.factorization, rank=self.rank,
+            )(x)
 
         if self.padding > 0:
             x = x[:, :-self.padding, :-self.padding, :]
@@ -262,6 +342,138 @@ class FNO2D(nn.Module):
         x2 = jnp.linspace(0, 1, x.shape[2])
         x1, x2 = jnp.meshgrid(x1, x2, indexing="ij")
         grid = jnp.expand_dims(jnp.stack([x1, x2], axis=-1), 0)
+        return jnp.repeat(grid, x.shape[0], axis=0)
+
+
+# =============================================================================
+#  FNO3D — 3-D Fourier Neural Operator (with optional Tucker factorization)
+# =============================================================================
+
+class SpectralConv3d(nn.Module):
+    """3-D truncated-spectrum convolution across all four Fourier octant bands."""
+    out_channels: int = 32
+    modes1: int = 8
+    modes2: int = 8
+    modes3: int = 8
+    factorization: Optional[str] = None
+    rank: float = 0.25
+
+    @nn.compact
+    def __call__(self, x: jnp.ndarray) -> jnp.ndarray:
+        in_channels = x.shape[-1]
+        d1, d2, d3 = x.shape[1], x.shape[2], x.shape[3]
+        scale = 1.0 / (in_channels * self.out_channels)
+
+        assert self.modes1 <= d1 // 2 + 1
+        assert self.modes2 <= d2 // 2 + 1
+        assert self.modes3 <= d3 // 2 + 1
+
+        x_ft = jnp.fft.rfftn(x, axes=(1, 2, 3))
+        out_ft = jnp.zeros(
+            (x.shape[0], x_ft.shape[1], x_ft.shape[2], x_ft.shape[3], self.out_channels),
+            dtype=x_ft.dtype,
+        )
+        m1, m2, m3 = self.modes1, self.modes2, self.modes3
+        bands = [
+            x_ft[:, :m1, :m2, :m3, :],
+            x_ft[:, -m1:, :m2, :m3, :],
+            x_ft[:, :m1, -m2:, :m3, :],
+            x_ft[:, -m1:, -m2:, :m3, :],
+        ]
+        if self.factorization == "tucker":
+            outs = [
+                _TuckerSpectralWeight(
+                    in_channels, self.out_channels, (m1, m2, m3),
+                    rank=self.rank, scale=scale, name=f"tucker_{idx}",
+                )(band)
+                for idx, band in enumerate(bands)
+            ]
+        elif self.factorization is None:
+            outs = []
+            for idx, band in enumerate(bands):
+                kr = self.param(
+                    f"kernel_{idx + 1}_r", _normal(scale),
+                    (in_channels, self.out_channels, m1, m2, m3), jnp.float32,
+                )
+                ki = self.param(
+                    f"kernel_{idx + 1}_i", _normal(scale),
+                    (in_channels, self.out_channels, m1, m2, m3), jnp.float32,
+                )
+                outs.append(jnp.einsum("bijkc,coijk->bijko", band, kr + 1j * ki))
+        else:
+            raise ValueError(f"Unknown factorization: {self.factorization!r}")
+
+        out_ft = out_ft.at[:, :m1, :m2, :m3, :].set(outs[0])
+        out_ft = out_ft.at[:, -m1:, :m2, :m3, :].set(outs[1])
+        out_ft = out_ft.at[:, :m1, -m2:, :m3, :].set(outs[2])
+        out_ft = out_ft.at[:, -m1:, -m2:, :m3, :].set(outs[3])
+        return jnp.fft.irfftn(out_ft, s=(d1, d2, d3), axes=(1, 2, 3))
+
+
+class FourierStage3d(nn.Module):
+    out_channels: int = 32
+    modes1: int = 8
+    modes2: int = 8
+    modes3: int = 8
+    activation: Callable = nn.gelu
+    factorization: Optional[str] = None
+    rank: float = 0.25
+
+    @nn.compact
+    def __call__(self, x: jnp.ndarray) -> jnp.ndarray:
+        x_fourier = SpectralConv3d(
+            self.out_channels, self.modes1, self.modes2, self.modes3,
+            factorization=self.factorization, rank=self.rank,
+        )(x)
+        x_local = nn.Conv(self.out_channels, (1, 1, 1))(x)
+        return self.activation(x_fourier + x_local)
+
+
+class FNO3D(nn.Module):
+    """3-D Fourier Neural Operator for volumetric or 2-D+time grid mappings."""
+    modes1: int = 8
+    modes2: int = 8
+    modes3: int = 8
+    width: int = 24
+    depth: int = 4
+    channels_last_proj: int = 64
+    activation: Callable = nn.gelu
+    out_channels: int = 1
+    padding: int = 0
+    factorization: Optional[str] = None
+    rank: float = 0.25
+
+    @nn.compact
+    def __call__(self, x: jnp.ndarray) -> jnp.ndarray:
+        x = jnp.concatenate([x, self.get_grid(x)], axis=-1)
+        x = nn.Dense(self.width)(x)
+
+        if self.padding > 0:
+            p = self.padding
+            x = jnp.pad(x, ((0, 0), (0, p), (0, p), (0, p), (0, 0)), mode="constant")
+
+        for stage in range(self.depth):
+            act = self.activation if stage < self.depth - 1 else (lambda z: z)
+            x = FourierStage3d(
+                self.width, self.modes1, self.modes2, self.modes3, act,
+                factorization=self.factorization, rank=self.rank,
+            )(x)
+
+        if self.padding > 0:
+            p = self.padding
+            x = x[:, :-p, :-p, :-p, :]
+
+        x = nn.Dense(self.channels_last_proj)(x)
+        x = self.activation(x)
+        return nn.Dense(self.out_channels)(x)
+
+    @staticmethod
+    def get_grid(x: jnp.ndarray) -> jnp.ndarray:
+        x1 = jnp.linspace(0, 1, x.shape[1])
+        x2 = jnp.linspace(0, 1, x.shape[2])
+        x3 = jnp.linspace(0, 1, x.shape[3])
+        g1, g2, g3 = jnp.meshgrid(x1, x2, x3, indexing="ij")
+        grid = jnp.expand_dims(jnp.stack([g1, g2, g3], axis=-1), 0)
         return jnp.repeat(grid, x.shape[0], axis=0)
 
 
@@ -291,17 +503,117 @@ class DeepONet1D(nn.Module):
     branch_layers: Sequence[int]
     trunk_layers: Sequence[int]
     gated: bool = True
+    out_dim: int = 1
+    use_bias: bool = False
 
     @nn.compact
     def __call__(self, u: jnp.ndarray, y: jnp.ndarray) -> jnp.ndarray:
-        """u : (m_in,) sensor values;  y : (d_in,) query point. Returns scalar."""
+        """u : (m_in,) sensor values;  y : (d_in,) query point.
+        Returns a scalar when ``out_dim == 1``, or shape ``(out_dim,)``."""
         assert self.branch_layers[-1] == self.trunk_layers[-1], (
             "branch and trunk must share the same latent dim p "
             f"(got {self.branch_layers[-1]} vs {self.trunk_layers[-1]})")
+        assert self.out_dim >= 1 and self.branch_layers[-1] % self.out_dim == 0, (
+            f"latent dim {self.branch_layers[-1]} must be divisible by out_dim={self.out_dim}")
         Net = GatedMLP if self.gated else MLP
         B = Net(layers=list(self.branch_layers), name="branch")(u)   # (p,)
         T = Net(layers=list(self.trunk_layers), name="trunk")(y)     # (p,)
-        return jnp.sum(B * T)                                         # scalar
+        if self.out_dim == 1:
+            out = jnp.sum(B * T)                                      # scalar
+            if self.use_bias:
+                bias = self.param("bias", lambda k, s: jnp.zeros(s), (1,))
+                out = out + bias[0]
+            return out
+        p_each = self.branch_layers[-1] // self.out_dim
+        out = jnp.sum(B.reshape(self.out_dim, p_each) * T.reshape(self.out_dim, p_each), axis=-1)
+        if self.use_bias:
+            bias = self.param("bias", lambda k, s: jnp.zeros(s), (self.out_dim,))
+            out = out + bias
+        return out
+
+
+# =============================================================================
+#  PODDeepONet — Proper Orthogonal Decomposition DeepONet (Lu et al., CMAME 2022)
+# =============================================================================
+
+def compute_pod_basis(
+    snapshots: np.ndarray,
+    n_modes: int,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute an orthonormal POD basis via thin SVD of centered snapshots.
+
+    Parameters
+    ----------
+    snapshots : ``(N_traj, N_pts)`` or ``(N_traj, *spatial)`` snapshot matrix.
+    n_modes   : number of leading POD modes ``p`` to retain.
+
+    Returns
+    -------
+    ``(mean, modes, explained_variance_ratio)`` where ``mean`` has shape
+    ``(N_pts,)`` and ``modes`` has orthonormal columns ``(N_pts, p)``.
+    """
+    X = np.asarray(snapshots, dtype=np.float64)
+    X2d = X.reshape(X.shape[0], -1)
+    if n_modes < 1 or n_modes > min(X2d.shape):
+        raise ValueError(f"n_modes={n_modes} out of range [1, {min(X2d.shape)}]")
+    mean = np.mean(X2d, axis=0)
+    centered = X2d - mean[None, :]
+    _, s, vt = np.linalg.svd(centered, full_matrices=False)
+    modes = vt[:n_modes].T
+    s2 = s ** 2
+    evr = s2[:n_modes] / max(float(np.sum(s2)), 1e-30)
+    return mean.astype(np.float32), modes.astype(np.float32), evr.astype(np.float64)
+
+
+class PODDeepONet(nn.Module):
+    """POD-DeepONet: ``u(x) = mean(x) + modes(x) @ branch(u_0)``.
+
+    Projects onto an empirical orthonormal spatial basis ``modes`` (works on
+    both regular grids and unstructured/STL point clouds), optionally adding a
+    learned trunk residual when ``trunk_layers`` is provided.
+    """
+    modes: Any
+    branch_layers: Sequence[int]
+    mean: Any = None
+    out_dim: int = 1
+    gated: bool = True
+    use_bias: bool = True
+    trunk_layers: Optional[Sequence[int]] = None
+
+    @nn.compact
+    def __call__(self, u: jnp.ndarray, coords: Optional[jnp.ndarray] = None) -> jnp.ndarray:
+        modes = jnp.asarray(self.modes)                        # (N_pts, p)
+        p = modes.shape[1]
+        expected_lat = p * self.out_dim
+        assert self.branch_layers[-1] == expected_lat, (
+            f"PODDeepONet expects branch_layers[-1] == {expected_lat} "
+            f"(p={p} * out_dim={self.out_dim}), got {self.branch_layers[-1]}"
+        )
+        Net = GatedMLP if self.gated else MLP
+        single = (u.ndim == 1)
+        u_in = u[None, :] if single else u                     # (B, m_in)
+        coeffs = Net(layers=list(self.branch_layers), name="branch")(u_in)  # (B, out_dim * p)
+        coeffs = coeffs.reshape(u_in.shape[0], self.out_dim, p)
+        # (B, N_pts, out_dim)
+        out = jnp.einsum("bop,np->bno", coeffs, modes)
+        if self.mean is not None:
+            m = jnp.asarray(self.mean)
+            if m.ndim == 1:
+                m = m[:, None]
+            out = out + m[None, :, :]
+        if self.use_bias:
+            b = self.param("bias", lambda k, s: jnp.zeros(s), (self.out_dim,))
+            out = out + b[None, None, :]
+        if self.trunk_layers is not None and coords is not None:
+            t_feat = Net(layers=list(self.trunk_layers), name="trunk")(coords)  # (N_pts, lat)
+            t_feat = t_feat.reshape(coords.shape[0], self.out_dim, -1)
+            c_res = Net(layers=[u_in.shape[-1], *self.branch_layers[1:-1], t_feat.shape[-1] * self.out_dim],
+                        name="res_branch")(u_in)
+            c_res = c_res.reshape(u_in.shape[0], self.out_dim, t_feat.shape[-1])
+            out = out + jnp.einsum("bok,nok->bno", c_res, t_feat)
+        if self.out_dim == 1:
+            out = out[..., 0]
+        return out[0] if single else out
 
 
 # =============================================================================
@@ -632,4 +944,5 @@ def cvit_grid_predict(model: CVit, params, x_seq: jnp.ndarray,
     coords = jnp.stack([xx.ravel(), yy.ravel()], axis=-1)      # (Nx*Ny, 2)
     raw = model.apply(params, x_seq, coords)                    # (b, Nx*Ny, out_dim)
     raw = raw.reshape(b, nx, ny, -1)
-    return u_prev[..., None] + delta_scale * raw
+    base = u_prev[..., None] if u_prev.ndim == 3 else u_prev
+    return base + delta_scale * raw

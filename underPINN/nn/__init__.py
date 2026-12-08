@@ -6,6 +6,7 @@ the examples: new architectures (including neural operators) register once in
 ``network.type``.
 """
 from underPINN.nn.factory import build_model, network_config
+from underPINN.nn.embeddings import FourierEmbed, HardConstraintWrapper, PeriodicInput
 from underPINN.nn.mlp import (
     MLP,
     GatedMLP,
@@ -25,14 +26,31 @@ from underPINN.nn.fbpinn import (
 from underPINN.nn.operators import (
     FNO1D,
     FNO2D,
+    FNO3D,
     DeepONet1D,
+    PODDeepONet,
+    SpectralConv3d,
     CVit,
+    compute_pod_basis,
     cvit_grid_predict,
+)
+from underPINN.nn.spectral_ops import (
+    DivergenceFree2D,
+    DivergenceFree3D,
+    dealias_23,
+    leray_project_2d,
+    leray_project_3d,
+    spectral_derivative_1d,
+    spectral_grad_2d,
+    spectral_laplacian_2d,
 )
 
 __all__ = [
     "build_model",
     "network_config",
+    "FourierEmbed",
+    "HardConstraintWrapper",
+    "PeriodicInput",
     "MLP",
     "GatedMLP",
     "FourierMLP",
@@ -51,7 +69,19 @@ __all__ = [
     "unstack_fbpinn_params",
     "FNO1D",
     "FNO2D",
+    "FNO3D",
+    "SpectralConv3d",
     "DeepONet1D",
+    "PODDeepONet",
+    "compute_pod_basis",
     "CVit",
     "cvit_grid_predict",
+    "DivergenceFree2D",
+    "DivergenceFree3D",
+    "dealias_23",
+    "leray_project_2d",
+    "leray_project_3d",
+    "spectral_derivative_1d",
+    "spectral_grad_2d",
+    "spectral_laplacian_2d",
 ]

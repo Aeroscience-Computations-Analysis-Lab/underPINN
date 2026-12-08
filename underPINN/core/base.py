@@ -165,11 +165,8 @@ class BaseSolver(ABC):
     # ------------------------------------------------------------------
 
     def _attach_checkpoint_callbacks(self, callbacks: list) -> None:
-        """Give every ModelCheckpoint callback in *callbacks* a reference to self."""
-        try:
-            from underPINN.callbacks.checkpoint import ModelCheckpoint
-        except ImportError:
-            return
+        """Give every callback with a ``solver_ref`` attribute (ModelCheckpoint,
+        DiagnosticsCallback) a reference to self."""
         for cb in callbacks:
-            if isinstance(cb, ModelCheckpoint) and cb.solver_ref is None:
+            if hasattr(cb, "solver_ref") and cb.solver_ref is None:
                 cb.solver_ref = self

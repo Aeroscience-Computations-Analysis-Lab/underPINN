@@ -22,15 +22,19 @@ from underPINN.training.model_parallel import (
     model_parallel_kwargs,
 )
 from underPINN.training.natural_gradient import (
+    gauss_newton_cg_step,
     gauss_newton_step,
     train_gauss_newton,
+    train_gauss_newton_cg,
 )
 from underPINN.training.parallel import (
     DataParallel,
     data_parallel_from_cfg,
     data_parallel_kwargs,
     make_data_parallel,
+    masked_mean,
     pad_to_multiple,
+    pad_to_multiple_with_mask,
 )
 from underPINN.training.resample import rar_d_resample, rar_d_resample_split
 
@@ -38,14 +42,18 @@ __all__ = [
     "DataParallel",
     "data_parallel_from_cfg",
     "data_parallel_kwargs",
+    "gauss_newton_cg_step",
     "gauss_newton_step",
     "make_data_parallel",
     "make_model_parallel",
+    "masked_mean",
     "ModelParallel",
     "model_parallel_from_cfg",
     "model_parallel_kwargs",
     "pad_to_multiple",
+    "pad_to_multiple_with_mask",
     "rar_d_resample",
     "rar_d_resample_split",
     "train_gauss_newton",
+    "train_gauss_newton_cg",
 ]

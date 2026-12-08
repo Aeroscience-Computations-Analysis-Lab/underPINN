@@ -250,11 +250,24 @@ rows, so they stay aligned; solvers that return per-point state (RBA in
 `LDCSolver` / `RANSSolver`) drop the padding again, and saved predictions use the
 original, unpadded points.
 
+For runs that must be **mathematically identical** to single-device evaluation
+on non-divisible batch sizes (zero row-duplication bias), `DataParallel.shard_with_mask`
+zero-pads instead of repeating rows and returns a `1.0 / 0.0` validity mask to pair
+with `masked_mean`:
+
+```python
+from underPINN.training import masked_mean
+
+x_sharded, mask_sharded = dp.shard_with_mask(x_r)
+loss = masked_mean(pde.residual(params, x_sharded) ** 2, mask_sharded, axis=0)
+```
+
 ```{note}
 Why pad instead of splitting unevenly: JAX can split an uneven array only *inside*
 a single compiled program. An unevenly split array passed between compiled steps
 comes back fully **replicated** — correct, but nothing is split and nothing warns
-you. Padding keeps every device's slice equal at the cost of ≤ D−1 repeated points.
+you. Padding keeps every device's slice equal, and `shard_with_mask` + `masked_mean`
+keeps the global mean exact on any batch size.
 ```
 
 ```{list-table}
@@ -561,27 +574,52 @@ final_params, loss_hist, damping_hist = train_gauss_newton(
 `damping_hist` have length `epochs + 1` (the initial values are included).
 
 ```{warning}
-**Scoped to small networks.** The step performs an explicit dense solve costing
-$O(n_\text{params}^3)$, so it is practical only for networks in the low hundreds to
-a few thousand parameters. It is *not* a replacement for the Adam-based solvers on
-the large 3-D or compressible-flow benchmarks — for those, L-BFGS refinement
-*after* Adam (`lbfgs_refine`, below) is the scalable second-order option.
+**Dense vs. matrix-free Gauss–Newton.** `train_gauss_newton` forms an explicit dense
+Jacobian and solves an $O((M+P)P^2)$ system, so it is scoped to small networks (low
+hundreds to a few thousand parameters). For larger PINNs, use the **matrix-free
+preconditioned CG** variant `train_gauss_newton_cg` ($O(P+M)$ memory, no dense
+Jacobian or $P \times P$ matrix) or L-BFGS refinement (`lbfgs_refine`, below).
+```
+
+### Matrix-free preconditioned CG Gauss–Newton
+
+`train_gauss_newton_cg` scales second-order Levenberg–Marquardt training to full-size
+PINNs using `jax.vjp`/`jax.jvp` products inside an XLA-compiled `jax.lax.while_loop`
+Conjugate Gradient solver:
+
+- **Bekas/Hutchinson diagonal preconditioner** (`precond="diag"`): estimates
+  $\mathrm{diag}(J^\top J)$ with Rademacher probes via `jax.vjp`.
+- **Marquardt-scaled damping & Nielsen trust region**: computes the exact quadratic
+  predicted reduction $\delta^\top g - \tfrac{1}{2}\|J\delta\|_2^2$ via one `jvp`
+  and adapts $\lambda$ smoothly without forming $J^\top J$.
+- **Dtype preservation**: preserves `float64` when `jax_enable_x64` is active.
+
+```python
+from underPINN.training import train_gauss_newton_cg
+
+final_params, loss_hist, damping_hist = train_gauss_newton_cg(
+    residual_fn, params0,
+    epochs=50,
+    damping0=1e-2,
+    cg_maxiter=50,
+    precond="diag",          # "diag" | "none"
+    damping_scale="diag",    # "diag" | "identity"
+    log_every=10,
+)
 ```
 
 ```{note}
-Two numerical precautions are load-bearing and were each verified necessary:
-the step solves an **augmented least-squares** system rather than forming
-$J^\mathsf{T}J$ explicitly (forming it squares the Jacobian's condition number),
-and the whole traced body runs under forced `jax.default_matmul_precision("float32")`
-— JAX's default GPU matmul precision corrupts `jacfwd`'s internal matmuls enough to
-make the Jacobian wrong in exactly the low-order digits Newton's method depends on.
-See {doc}`performance` for the precision naming caveat.
+For the small-network dense solver `train_gauss_newton`, two numerical precautions are
+load-bearing: it solves an **augmented least-squares** system rather than forming
+$J^\mathsf{T}J$ explicitly (which squares the condition number), and runs under forced
+`jax.default_matmul_precision("float32")` on `float32` inputs so TensorFloat-32
+rounding does not corrupt `jacfwd` derivatives. See {doc}`performance` for details.
 ```
 
 ## Loss options and training strategies
 
-`underPINN.training.strategies` has three standard PINN strategies. They work with any
-network and any loss function.
+`underPINN.training.strategies` and `underPINN.nn.embeddings` provide composable
+mathematical strategies that work with any network and any loss function.
 
 ### Causal weighting
 
@@ -639,6 +677,53 @@ params, hist = lbfgs_refine(loss_fn, params, max_iters=2000,
 print(hist["iters"], hist["best"])      # also hist["loss"], hist["seconds"]
 ```
 
+### Conflict-free gradient surgery (`pcgrad_combine`)
+
+`pcgrad_combine` (Yu et al., 2020) projects any term gradient $g_i$ onto the normal
+plane of any other term gradient $g_j$ whenever $g_i \cdot g_j < 0$, eliminating
+destructive gradient cancellation across PDE, IC, and BC terms inside `@jax.jit`:
+
+```python
+from underPINN.training.strategies import pcgrad_combine
+
+g_pde = jax.grad(lambda p: pde_loss(p))(params)
+g_bc  = jax.grad(lambda p: bc_loss(p))(params)
+grads = pcgrad_combine([g_pde, g_bc])
+```
+
+### Augmented Lagrangian constraints (`al_init` / `al_loss` / `al_update`)
+
+Instead of fixed hand-tuned penalty weights on boundary, initial, or integral
+constraints, the Augmented Lagrangian Method updates dual multipliers $\lambda_k$ and
+conditionally escalates penalties $\mu_k$ only when constraint violation decreases
+slower than `theta_tol`:
+
+```python
+from underPINN.training.strategies import al_init, al_loss, al_update
+
+al_state = al_init({"bc": bc_residual(params)}, mu0=1.0, mu_max=1e4)
+# Inside each outer stage:
+total = pde_loss(params) + al_loss({"bc": bc_residual(params)}, al_state)
+# After inner optimizer steps:
+al_state = al_update({"bc": bc_residual(params)}, al_state)
+```
+
+### Hard boundary/initial constraints (`HardConstraintWrapper`)
+
+`HardConstraintWrapper` enforces Dirichlet boundary or initial conditions to machine
+precision by construction via the trial ansatz $u_\theta(x) = g(x) + d(x)\,N_\theta(x)$,
+where $d(x)=0$ and $g(x)$ matches the prescribed data on the constrained manifold:
+
+```python
+from underPINN.nn import HardConstraintWrapper, MLP
+
+model = HardConstraintWrapper(
+    net=MLP(layers=[2, 64, 64, 1]),
+    dist_fn=lambda xy: xy[:, 0] * (1.0 - xy[:, 0]) * xy[:, 1] * (1.0 - xy[:, 1]),
+    lift_fn=lambda xy: xy[:, 0] * (1.0 - xy[:, 1]),
+)
+```
+
 ### Periodic and initial-velocity conditions in `PINNLoss`
 
 ```python
@@ -692,6 +777,21 @@ ModelCheckpoint(
 
 Writes `params.msgpack` + `params_meta.json` whenever a new best is reached. Full
 reference: {doc}`checkpointing`.
+
+**DiagnosticsCallback**
+
+```python
+from underPINN.callbacks import DiagnosticsCallback
+from underPINN.diagnostics import Config, problem_from_steady_loss
+
+prob = problem_from_steady_loss(loss, xy_r, xy_b, u_b)
+cb = DiagnosticsCallback(prob, every=200, out_dir="outputs/heat/diag",
+                         checkpoint_cfg=Config(lr=1e-3))
+```
+
+Attaches `TrainingMonitor` during training and runs `run_checkpoint` at `on_train_end`,
+saving `monitor.npz`, `ckpt_<step>.npz`/`.json`, and `findings_<step>.md`. Full
+reference: {doc}`diagnostics`.
 
 ## Performance tips
 

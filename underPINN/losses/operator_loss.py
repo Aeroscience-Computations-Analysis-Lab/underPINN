@@ -15,11 +15,122 @@ interior is fit purely by minimizing the autodiff PDE residual from
 """
 from __future__ import annotations
 
+from typing import Sequence, Union
+
 import jax
 import jax.numpy as jnp
 
 from underPINN.core.base import BaseLoss
 from underPINN.losses.loss import l1_loss, l2_loss
+
+
+def rel_l2_loss(
+    pred: jnp.ndarray,
+    target: jnp.ndarray,
+    mask=None,
+    eps: float = 1e-8,
+) -> jnp.ndarray:
+    """Mean per-sample relative L2 error: ``mean_b ||pred_b - target_b||_2 / (||target_b||_2 + eps)``."""
+    diff = pred - target
+    if mask is not None:
+        mb = mask.reshape((1,) + mask.shape + (1,))
+        diff = diff * mb
+        tgt = target * mb
+    else:
+        tgt = target
+    axes = tuple(range(1, pred.ndim))
+    num = jnp.sqrt(jnp.sum(diff ** 2, axis=axes) + eps ** 2)
+    den = jnp.sqrt(jnp.sum(tgt ** 2, axis=axes)) + eps
+    return jnp.mean(num / den)
+
+
+def sobolev_h1_loss(
+    pred: jnp.ndarray,
+    target: jnp.ndarray,
+    *,
+    alpha: float = 1.0,
+    L: Union[float, Sequence[float]] = 1.0,
+    periodic: bool = True,
+    relative: bool = False,
+    mask=None,
+    eps: float = 1e-8,
+) -> jnp.ndarray:
+    """Sobolev :math:`H^1` loss ``||e||_{L^2}^2 + alpha ||grad e||_{L^2}^2``.
+
+    Uses the exact Parseval Fourier-space norm when ``periodic=True`` and
+    ``mask is None`` (resolution-invariant across 1-D, 2-D, and 3-D grids),
+    and finite-difference gradients otherwise.
+    """
+    diff = pred - target
+    spatial_axes = tuple(range(1, pred.ndim - 1))
+    n_spatial = len(spatial_axes)
+    if n_spatial < 1:
+        raise ValueError(f"sobolev_h1_loss expects (B, *spatial, C), got {pred.shape}")
+    lengths = (float(L),) * n_spatial if isinstance(L, (int, float)) else tuple(float(v) for v in L)
+    if len(lengths) != n_spatial:
+        raise ValueError(f"expected {n_spatial} domain lengths, got {len(lengths)}")
+
+    if periodic and mask is None:
+        s = tuple(pred.shape[a] for a in spatial_axes)
+        diff_ft = jnp.fft.rfftn(diff, axes=spatial_axes)
+        tgt_ft = jnp.fft.rfftn(target, axes=spatial_axes)
+        # Build broadcastable |k|^2 over spatial dims (without batch/channel)
+        k2_spatial = jnp.zeros(tuple(diff_ft.shape[a] for a in spatial_axes), dtype=pred.dtype)
+        # Double-count non-DC/non-Nyquist rfft frequencies on the last spatial axis for exact Parseval sum
+        w_last = jnp.full((diff_ft.shape[spatial_axes[-1]],), 2.0, dtype=pred.dtype)
+        w_last = w_last.at[0].set(1.0)
+        if s[-1] % 2 == 0:
+            w_last = w_last.at[-1].set(1.0)
+        for idx, (n, dom_l) in enumerate(zip(s, lengths)):
+            if idx < n_spatial - 1:
+                k1d = 2.0 * jnp.pi * jnp.fft.fftfreq(n, d=dom_l / n).astype(pred.dtype)
+            else:
+                k1d = 2.0 * jnp.pi * jnp.fft.rfftfreq(n, d=dom_l / n).astype(pred.dtype)
+            bshape = [1] * n_spatial
+            bshape[idx] = k1d.shape[0]
+            k2_spatial = k2_spatial + (k1d ** 2).reshape(bshape)
+        w_bshape = [1] * n_spatial
+        w_bshape[-1] = w_last.shape[0]
+        parseval_w = w_last.reshape(w_bshape)
+        h1_weight = (1.0 + alpha * k2_spatial) * parseval_w
+        h1_weight = h1_weight.reshape((1,) + h1_weight.shape + (1,))
+        norm_scale = float(jnp.prod(jnp.array(s))) ** 2
+        e_h1_per = jnp.sum(h1_weight * (diff_ft.real ** 2 + diff_ft.imag ** 2), axis=spatial_axes + (pred.ndim - 1,)) / norm_scale
+        if not relative:
+            n_ch = pred.shape[-1]
+            return jnp.mean(e_h1_per / n_ch)
+        t_h1_per = jnp.sum(h1_weight * (tgt_ft.real ** 2 + tgt_ft.imag ** 2), axis=spatial_axes + (pred.ndim - 1,)) / norm_scale
+        return jnp.mean(jnp.sqrt(e_h1_per + eps ** 2) / (jnp.sqrt(t_h1_per) + eps))
+
+    # Non-periodic or masked finite-difference H1
+    def _h1_real(arr):
+        val_sq = arr ** 2
+        grad_sq = jnp.zeros_like(arr)
+        for ax, dom_l in zip(spatial_axes, lengths):
+            dx = dom_l / max(arr.shape[ax] - (0 if periodic else 1), 1)
+            if periodic:
+                d_arr = (jnp.roll(arr, -1, axis=ax) - jnp.roll(arr, 1, axis=ax)) / (2.0 * dx)
+            else:
+                d_arr = jnp.gradient(arr, dx, axis=ax)
+            grad_sq = grad_sq + d_arr ** 2
+        density = val_sq + alpha * grad_sq
+        if mask is not None:
+            mb = mask.reshape((1,) + mask.shape + (1,))
+            density = density * mb
+        return density
+
+    e_dens = _h1_real(diff)
+    if not relative:
+        if mask is not None:
+            n_valid = jnp.sum(mask) * pred.shape[0] * pred.shape[-1] + eps
+            return jnp.sum(e_dens) / n_valid
+        return jnp.mean(e_dens)
+    t_dens = _h1_real(target)
+    axes = tuple(range(1, pred.ndim))
+    return jnp.mean(
+        jnp.sqrt(jnp.sum(e_dens, axis=axes) + eps ** 2)
+        / (jnp.sqrt(jnp.sum(t_dens, axis=axes)) + eps)
+    )
 
 
 class OperatorLoss(BaseLoss):
@@ -44,11 +155,16 @@ class OperatorLoss(BaseLoss):
     """
 
     def __init__(self, predict_fn, pde, loss_type: str = "l2",
-                rba: bool = False, rba_eps: float = 1e-6, data_mask=None):
+                rba: bool = False, rba_eps: float = 1e-6, data_mask=None,
+                h1_alpha: float = 1.0, domain_lengths: Union[float, Sequence[float]] = 1.0,
+                periodic: bool = True):
         self.predict_fn = predict_fn
         self.pde = pde
         self.rba = rba
         self.rba_eps = rba_eps
+        self.h1_alpha = h1_alpha
+        self.domain_lengths = domain_lengths
+        self.periodic = periodic
         # data_mask: optional array broadcastable against u_pred's spatial
         # dims (shape (Nx,) for FNO1D, (Nx, Ny) for FNO2D/CViT), 1 where a
         # grid point should count toward the data loss and 0 where it
@@ -59,13 +175,18 @@ class OperatorLoss(BaseLoss):
         # smear it; see examples/operators/fno2d_cylinder). None (default):
         # every existing FNO/CViT example is unaffected, unmasked data loss.
         self.data_mask = data_mask
+        self.loss_type = loss_type
         self._l1 = loss_type == "l1"
         if loss_type == "l2":
             self.norm = l2_loss
         elif loss_type == "l1":
             self.norm = l1_loss
+        elif loss_type in ("rel_l2", "h1", "rel_h1"):
+            self.norm = l2_loss
         else:
-            raise ValueError("loss_type must be 'l1' or 'l2'")
+            raise ValueError(
+                "loss_type must be 'l1', 'l2', 'rel_l2', 'h1', or 'rel_h1'"
+            )
 
     def __call__(self, params, x_input, u_target, pde_weight: float = 1.0,
                 model_input=None):
@@ -83,7 +204,20 @@ class OperatorLoss(BaseLoss):
         """
         u_pred = self.predict_fn(params, x_input if model_input is None else model_input)
         diff = u_pred - u_target
-        if self.data_mask is not None:
+        if self.loss_type == "rel_l2":
+            data_loss = rel_l2_loss(u_pred, u_target, mask=self.data_mask, eps=self.rba_eps)
+        elif self.loss_type in ("h1", "rel_h1"):
+            data_loss = sobolev_h1_loss(
+                u_pred,
+                u_target,
+                alpha=self.h1_alpha,
+                L=self.domain_lengths,
+                periodic=self.periodic,
+                relative=(self.loss_type == "rel_h1"),
+                mask=self.data_mask,
+                eps=self.rba_eps,
+            )
+        elif self.data_mask is not None:
             # Broadcast the spatial mask over the leading batch dim and the
             # trailing channel dim, then normalise by the actual number of
             # unmasked (batch, spatial, channel) elements -- not the full
@@ -180,3 +314,55 @@ class DeepONetLoss(BaseLoss):
         total = (self.ics_weight * ics_loss + self.bcs_weight * bcs_loss
                 + pde_weight * res_loss)
         return total, (ics_loss, bcs_loss, res_loss)
+
+
+def rollout_loss(
+    predict_fn,
+    params,
+    x_init: jnp.ndarray,
+    u_traj: jnp.ndarray,
+    step_fn,
+    weights=None,
+    pushforward: bool = False,
+):
+    """Multi-step autoregressive rollout loss for grid-based neural operators.
+
+    Parameters
+    ----------
+    predict_fn  : ``(params, x_state) -> u_pred`` returning the next frame.
+    params      : Flax parameter pytree.
+    x_init      : initial model input state, shape ``(B, ...)``.
+    u_traj      : ground-truth target trajectory, shape ``(B, n_steps, ...)``.
+    step_fn     : ``(x_state, u_pred) -> x_next`` advancing the model input state.
+    weights     : optional 1-D per-step weights of length ``n_steps``.
+    pushforward : if ``True`` (Brandstetter et al., ICLR 2022), stops gradients
+                  through the unrolled history fed into the final rollout step
+                  and scores only that final shifted-distribution prediction.
+    """
+    n_steps = u_traj.shape[1]
+    u_seq = jnp.swapaxes(u_traj, 0, 1)                         # (n_steps, B, ...)
+    w_seq = (
+        jnp.ones((n_steps,), dtype=u_traj.dtype)
+        if weights is None
+        else jnp.asarray(weights, dtype=u_traj.dtype)
+    )
+
+    if pushforward and n_steps > 1:
+        def unroll_body(x_state, _):
+            u_pred = predict_fn(params, x_state)
+            return step_fn(x_state, u_pred), None
+
+        x_pre, _ = jax.lax.scan(unroll_body, x_init, jnp.arange(n_steps - 1))
+        x_pre = jax.lax.stop_gradient(x_pre)
+        u_last = predict_fn(params, x_pre)
+        return jnp.mean((u_last - u_seq[-1]) ** 2)
+
+    def scan_step(x_state, inputs):
+        u_true, w = inputs
+        u_pred = predict_fn(params, x_state)
+        err = jnp.mean((u_pred - u_true) ** 2) * w
+        x_next = step_fn(x_state, u_pred)
+        return x_next, err
+
+    _, step_losses = jax.lax.scan(scan_step, x_init, (u_seq, w_seq))
+    return jnp.sum(step_losses) / jnp.maximum(jnp.sum(w_seq), 1e-12)

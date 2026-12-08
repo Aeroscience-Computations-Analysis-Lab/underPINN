@@ -47,13 +47,15 @@ class CylinderNSGrid(BasePDE):
     """
 
     def __init__(self, model, dt: float, dx: float, dy: float,
-                pred_steps: int = 1, obstacle_mask=None):
+                pred_steps: int = 1, obstacle_mask=None,
+                periodic: bool = False):
         self.model = model
         self.dt = dt
         self.dx = dx
         self.dy = dy
         self.pred_steps = pred_steps
         self.obstacle_mask = obstacle_mask
+        self.periodic = periodic
 
     def residual(self, params, x_input):
         out = self.model.apply(params, x_input)     # (B, Nx, Ny, 3)
@@ -96,6 +98,12 @@ class CylinderNSGrid(BasePDE):
         cont = u_x + v_y
 
         res = jnp.stack([mom_x, mom_y, cont], axis=-1)   # (B, Nx, Ny, 3)
+        if not self.periodic:
+            # Avoid periodic roll wraparound across non-periodic domain edges.
+            res = res.at[:, 0, :, :].set(0.0)
+            res = res.at[:, -1, :, :].set(0.0)
+            res = res.at[:, :, 0, :].set(0.0)
+            res = res.at[:, :, -1, :].set(0.0)
         if self.obstacle_mask is not None:
             res = res * (~self.obstacle_mask)[None, :, :, None]
         return res

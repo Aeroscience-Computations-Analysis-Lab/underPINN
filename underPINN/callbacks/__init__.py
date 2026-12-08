@@ -4,10 +4,12 @@ from .base import Callback
 from .logging import ConsoleLogger
 from .early_stopping import EarlyStopping
 from .checkpoint import ModelCheckpoint
+from .diagnostics import DiagnosticsCallback
 
 __all__ = [
     "Callback",
     "ConsoleLogger",
+    "DiagnosticsCallback",
     "EarlyStopping",
     "ModelCheckpoint",
 ]
