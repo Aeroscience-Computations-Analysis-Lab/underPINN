@@ -63,7 +63,9 @@ class Pipe:
   - `BasePDE`, `BaseLoss`, `BaseSolver`, `TrainingConfig`
 * - `nn/`
   - `MLP`, `GatedMLP`, `FourierMLP`, `FBPINN`, `StackedFBPINN` (FBPINN laid out for
-    model parallelism), `HybridAttention`, `SimpleGate`; `ChebyKAN`, `BSplineKAN`
+    model parallelism), `HybridAttention` (fused multi-head bilinear + nonlinear
+    with smooth convex residual), `AdditiveAttention`, `DotProductAttention`,
+    `SimpleGate`, `get_attention`; `ChebyKAN`, `BSplineKAN`
     (PIKANs), `PirateNet`, `PINNsFormer`, `PINNMamba`, `PeriodicInput`,
     `HardConstraintWrapper`; `FNO1D`, `FNO2D`, `FNO3D`, `DeepONet1D`, `PODDeepONet`,
     `CViT`, `DivergenceFree2D`, `DivergenceFree3D`, `spectral_ops.py`, `factory.py`
@@ -125,7 +127,7 @@ underPINN/
 ├── nn/
 │   ├── mlp.py             # MLP, FourierMLP
 │   ├── fbpinn.py          # FBPINN (domain-decomposed network), StackedFBPINN
-│   ├── attention.py       # HybridAttention, SimpleGate
+│   ├── attention.py       # HybridAttention, AdditiveAttention, DotProductAttention, SimpleGate, get_attention
 │   ├── embeddings.py      # Fourier / positional embeddings, PeriodicInput, HardConstraintWrapper
 │   ├── kan.py             # ChebyKAN, BSplineKAN (PIKANs), refine_bspline_kan
 │   ├── pirate.py          # PirateNet, pirate_output_init

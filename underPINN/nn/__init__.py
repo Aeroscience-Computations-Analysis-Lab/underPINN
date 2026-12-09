@@ -17,6 +17,14 @@ from underPINN.nn.mlp import (
 from underPINN.nn.kan import ChebyKAN, BSplineKAN, refine_bspline_kan
 from underPINN.nn.pirate import PirateNet, pirate_output_init
 from underPINN.nn.sequence import PINNsFormer, PINNMamba
+from underPINN.nn.attention import (
+    AdditiveAttention,
+    DotProductAttention,
+    HybridAttention,
+    SimpleGate,
+    get_attention,
+)
+from underPINN.nn.subdomain import SubdomainNetwork
 from underPINN.nn.fbpinn import (
     FBPINN,
     StackedFBPINN,
@@ -63,6 +71,12 @@ __all__ = [
     "pirate_output_init",
     "PINNsFormer",
     "PINNMamba",
+    "AdditiveAttention",
+    "DotProductAttention",
+    "HybridAttention",
+    "SimpleGate",
+    "get_attention",
+    "SubdomainNetwork",
     "FBPINN",
     "StackedFBPINN",
     "stack_fbpinn_params",

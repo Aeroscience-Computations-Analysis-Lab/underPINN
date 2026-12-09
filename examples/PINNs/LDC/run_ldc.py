@@ -31,7 +31,7 @@ from underPINN.training.model_parallel import (model_parallel_from_cfg,
                                               model_parallel_kwargs)
 from underPINN.utils.checkpoint import save_checkpoint
 from underPINN.nn.fbpinn import FBPINN
-from underPINN.nn.attention import SimpleGate
+from underPINN.nn.attention import get_attention
 from underPINN.pde.navier_stokes import NavierStokesPDE
 from underPINN.solver.ldc_solver import LDCSolver, LDCInputWrapper
 from underPINN.core.config import TrainingConfig
@@ -96,6 +96,7 @@ def run_ldc(cfg) -> dict:
     smins  = jnp.array([[0.4, 0.4]])
     smaxs  = jnp.array([[0.4, 0.4]])
 
+    attn_name = cfg_get(net_cfg, "attention", default="simple_gate")
     model = FBPINN(
         layers=layers,
         shifts=shifts,
@@ -103,7 +104,7 @@ def run_ldc(cfg) -> dict:
         xs_max=xs_max,
         smins=smins,
         smaxs=smaxs,
-        attention_cls=SimpleGate,
+        attention_cls=get_attention(attn_name),
     )
     # Optional model parallelism (training.model_parallel: true): split the
     # subdomain networks across devices. Inert otherwise; same function and

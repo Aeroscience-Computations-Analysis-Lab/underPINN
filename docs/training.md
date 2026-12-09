@@ -112,10 +112,12 @@ multiple calls.
   - Trainable random Fourier feature embeddings prepended to a standard MLP. Essential
     for oscillatory solutions — Helmholtz, wave, high-Re flows — where plain MLPs
     exhibit spectral bias.
-* - **FBPINN + SimpleGate**
+* - **FBPINN + SimpleGate / HybridAttention**
   - Overlapping subdomain decomposition with sigmoid partition-of-unity windows.
-    `HybridAttention` and `SimpleGate` gated residual blocks live inside each
-    subdomain for complex geometries.
+    `SimpleGate` and `HybridAttention` (fused multi-head dot-product + additive
+    attention with smooth convex residual, selectable via
+    `network.attention: simple_gate | hybrid_attention`) gated residual blocks live
+    inside each subdomain for complex geometries.
 * - **ChebyKAN / BSplineKAN** (PIKANs)
   - Kolmogorov–Arnold networks: a learnable 1-D function on every edge. ChebyKAN uses
     a Chebyshev series in `tanh x` (`network.type: chebykan`, `degree`); BSplineKAN
