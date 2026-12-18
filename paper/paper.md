@@ -1,5 +1,5 @@
 ---
-title: 'underPINN: A modular JAX framework for physics-informed neural networks, neural operators, and training diagnostics'
+title: 'underPINN: A modular JAX framework for physics-informed machine learning'
 tags:
   - Python
   - JAX
