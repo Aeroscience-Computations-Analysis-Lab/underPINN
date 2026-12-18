@@ -6,7 +6,7 @@
 import os
 import sys
 
-sys.path.insert(0, os.path.abspath("../.."))
+sys.path.insert(0, os.path.abspath(".."))
 
 # -- Project information -----------------------------------------------------
 
@@ -48,7 +48,6 @@ exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 html_theme = "sphinx_book_theme"
 html_title = "underPINN"
 html_static_path = ["_static"]
-html_css_files = ["custom.css"]
 html_favicon = "_static/underPINN-logo.ico"
 
 html_context = {
@@ -71,8 +70,8 @@ html_theme_options = {
     "home_page_in_toc": True,
     "show_navbar_depth": 2,
     "logo": {
-        "image_light": "underPINN-logo-light-mode.png",  
-        "image_dark": "underPINN-logo-dark-mode.png"  
+        "image_light": "_static/underPINN-logo-light-mode.png",
+        "image_dark": "_static/underPINN-logo-dark-mode.png",
     },
 }
 

@@ -2,7 +2,12 @@ name: Deploy Sphinx Docs to GitHub Pages
 
 on:
   push:
-    branches: ["main"]  
+    branches: ["main"]
+  workflow_dispatch:
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
 
 # Grants permissions to deploy to GitHub Pages
 permissions:
@@ -36,8 +41,9 @@ jobs:
         run: |
           cd docs
           make html
-          # Prevents GitHub Pages from breaking Sphinx CSS/images
-          touch _build/html/.nojekyll 
+          # Preserve custom domain and prevent Jekyll from stripping Sphinx CSS/assets
+          cp CNAME _build/html/CNAME
+          touch _build/html/.nojekyll
           
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3

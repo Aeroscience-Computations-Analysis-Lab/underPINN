@@ -60,10 +60,10 @@ Fault-tolerant training that resumes exactly where it left off.
 :header-rows: 0
 :widths: 20 80
 
-* - **22**
-  - Physics examples
-* - **5**
-  - PDE solver classes
+* - **27**
+  - Worked examples (21 PINN + 6 neural operator)
+* - **7**
+  - PINN & neural-operator solver classes
 * - **19+**
   - CLI-registered runners
 * - **500×**
@@ -136,7 +136,7 @@ If you use underPINN in research or publications, please cite:
 ```bibtex
 @software{underPINN,
   author  = {Kumar, Prashant and Senthilkumar, Lohith and Ranjan, Rajesh},
-  title   = {underPINN: A Modular JAX Framework for Physics-Informed Neural Networks},
+  title   = {underPINN: A Modular JAX Framework for Physics-Informed Machine Learning},
   year    = {2026},
   version = {v2611},
   url     = {https://github.com/Aeroscience-Computations-Analysis-Lab/underPINN}
