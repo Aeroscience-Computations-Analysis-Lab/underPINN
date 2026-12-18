@@ -67,7 +67,7 @@ Rather than wrapping an existing library as a thin helper, `underPINN` was desig
 
 # Research impact statement
 
-`underPINN` underpins ongoing and published computational fluid dynamics and scientific machine learning research. Early evaluations of physics-informed fluid-flow solvers were presented in @Kumar2025, followed by data-free shock-capturing compressible flow formulations in @Kumar2026a and multiscale PINN architectures for complex flows with long-range dependencies in @Kumar2026b. The public repository ships 27 worked examples (21 PINN cases and 6 neural-operator cases) alongside an automated continuous-integration test suite covering core numerics, diagnostics, and 8-device virtual CPU sharding.
+`underPINN` grew out of our group's computational fluid dynamics and scientific machine learning research—beginning with early evaluations of physics-informed fluid-flow solvers [@Kumar2025], data-free shock-capturing compressible flow formulations [@Kumar2026a], and multiscale PINN architectures for complex flows with long-range dependencies [@Kumar2026b]—and consolidates and extends those methodologies into a unified, reusable JAX solver supporting ongoing research. The public repository ships 27 worked examples (21 PINN cases and 6 neural-operator cases) alongside documentation and an automated continuous-integration test suite covering core numerics, diagnostics, and multi-device sharding.
 
 # AI usage disclosure
 
