@@ -10,20 +10,23 @@ tags:
   - scientific machine learning
 authors:
   - name: Prashant Kumar
-    orcid: 0000-0000-0000-0000 # TODO: replace with your ORCID
+    orcid: 0000-0003-3203-5518
     corresponding: true
     affiliation: 1
   - name: Lohith Senthilkumar
-    orcid: 0000-0000-0000-0000 # TODO: replace with co-author ORCID (or remove orcid line if unavailable)
-    affiliation: 1
+    orcid: 0009-0003-1201-6368
+    affiliation: 2
   - name: Rajesh Ranjan
-    orcid: 0000-0000-0000-0000 # TODO: replace with co-author ORCID
+    orcid: 0000-0002-3890-8634
     affiliation: 1
 affiliations:
-  - name: "TODO: Department, Institution, Country" # e.g. Department of Aerospace Engineering, Indian Institute of Technology Kanpur, India
+  - name: Department of Aerospace Engineering, Indian Institute of Technology Kanpur, Kanpur, India
     index: 1
-    # ror: TODO # optional Research Organization Registry ID
-date: 07 December 2026
+    ror: 05pjsgx75
+  - name: Department of Computer Science, North Carolina State University, Raleigh, NC, United States
+    index: 2
+    ror: 04tj63d06
+date: 18 December 2026
 bibliography: paper.bib
 ---
 
@@ -52,14 +55,14 @@ Rather than wrapping an existing library as a thin helper, `underPINN` was desig
 
 # Software design
 
-`underPINN` separates every experiment into five loosely coupled layers coupled to a cross-cutting diagnostics engine (@fig:architecture).
+`underPINN` separates every experiment into five loosely coupled layers connected to a cross-cutting diagnostics engine (@fig:architecture).
 
 ![Architecture of underPINN showing the five decoupled software layers and the solver-agnostic diagnostics feedback loop.](architecture.png){#fig:architecture}
 
 1. **Configuration and resource management:** Experiments are driven either programmatically via the validated `TrainingConfig` dataclass or declaratively via YAML files parsed by `underpinn` (`run`, `sweep`, `resume`, `status`, `bench`, `list`, `show`, `version`). `RestartManager` records an MD5 fingerprint of the resolved YAML configuration alongside `params.msgpack`, `opt_state.msgpack`, and loss histories, resuming interrupted runs transparently while starting fresh if hyperparameters change.
 2. **Domain formulation and physical models:** `Geometry` objects supply uniform, stratified, SDF-weighted, boundary-face, Shapely polygon, and watertight 3-D STL samplers. Governing equations inherit from `BasePDE` and implement a single stateless `residual(params, *args)` method differentiated with JAX forward- and reverse-mode autodiff (`jax.vjp`/`jax.jvp`), covering forward equations, log-parameterized inverse discovery, and fixed or learnable artificial viscosity ($\epsilon = \mathrm{softplus}(\eta)$) for shock capturing.
-3. **Model factory:** A central registry (`underPINN.nn.factory.build_model`) constructs Flax modules from a plain `network` configuration dictionary so checkpoints round-trip cleanly via `ModelPredictor.from_meta`. Point-wise architectures include standard `MLP`, `GatedMLP` [@Wang2021a], `FourierMLP` [@Wang2021b], `PeriodicInput` and `HardConstraintWrapper` boundary-enforcing wrappers, `FBPINN` partition-of-unity domain decomposition [@Moseley2023] with `HybridAttention`/`SimpleGate` blocks, Chebyshev and B-spline Physics-Informed Kolmogorov–Arnold Networks (`ChebyKAN`, `BSplineKAN`) [@Liu2024], `PirateNet` [@Wang2024], `PINNsFormer` [@Zhao2024], and `PINNMamba` [@Xu2025]. Function-to-function operators include `FNO1D`/`FNO2D`/`FNO3D` [@Li2020] (with optional Tucker spectral factorization), `DeepONet1D` [@Lu2021] (scalar and multi-output) and `PODDeepONet`, `CViT` [@Wang2025], and exact Leray divergence-free wrappers (`DivergenceFree2D`/`DivergenceFree3D`).
-4. **Compiled solvers, collocation, and scaling:** Losses implement `BaseLoss` with optional Residual-Based Attention (RBA) [@Anagnostopoulos2024], temporal causal weighting [@Wang2024causality], gradient-norm balancing [@Wang2021a], conflict-free PCGrad updates (`pcgrad_combine`), Augmented Lagrangian constraint multipliers, Parseval Sobolev $H^1$ and relative-$L^2$ operator losses, and multi-step pushforward `rollout_loss`. Solvers (`FBPINNSolver`, `ODESolver`, `SteadySolver`, `LDCSolver`, `RANSSolver`, `OperatorSolver`, `DeepONetSolver`) trace the forward pass, loss, `jax.value_and_grad`, and Optax update once with `jax.jit`. Per-epoch `jax.jit` is the default over `jax.lax.scan` multi-epoch fusion because `lax.scan` incurs higher one-time compilation cost and cannot span host-side NumPy/SciPy adaptive resampling calls (`RAD`/`RAR-D` [@Wu2023] and `QR-DEIM-R`, combining column-pivoted QR anchors [@Drmac2016] with leverage-score sampling [@Drineas2006]). Training supports cosine decay, L-BFGS refinement, both dense (`train_gauss_newton`) and $O(P+M)$-memory matrix-free preconditioned Conjugate Gradient (`train_gauss_newton_cg`) Levenberg–Marquardt Gauss–Newton optimizers, exact-gradient and masked multi-GPU data parallelism (`shard_with_mask`/`masked_mean`) via `jax.sharding`, and FBPINN subdomain model parallelism.
+3. **Model factory:** A central registry (`underPINN.nn.factory.build_model`) constructs Flax modules from a plain `network` configuration dictionary so checkpoints round-trip cleanly via `ModelPredictor.from_meta`. Point-wise architectures include standard `MLP`, `GatedMLP` [@Wang2021a], `FourierMLP` [@Wang2021b], `PeriodicInput` and `HardConstraintWrapper` boundary-enforcing wrappers, `FBPINN` partition-of-unity domain decomposition [@Moseley2023] with `HybridAttention`/`SimpleGate` blocks, Chebyshev and B-spline Physics-Informed Kolmogorov–Arnold Networks (`ChebyKAN`, `BSplineKAN`) [@Liu2024], `PirateNet` [@Wang2024], `PINNsFormer` [@Zhao2024], and `PINNMamba` [@Xu2025]. Function-to-function operators include `FNO1D`/`FNO2D`/`FNO3D` [@Li2020] (with optional Tucker spectral factorization [@Kossaifi2024]), `DeepONet1D` [@Lu2021] (scalar and multi-output) and `PODDeepONet` [@Lu2022], `CViT` [@Wang2025], and exact Leray divergence-free wrappers (`DivergenceFree2D`/`DivergenceFree3D`).
+4. **Compiled solvers, collocation, and scaling:** Losses implement `BaseLoss` with Residual-Based Attention (RBA) [@Anagnostopoulos2024], temporal causal weighting [@Wang2024causality], gradient-norm balancing [@Wang2021a], conflict-free PCGrad updates [@Yu2020], Augmented Lagrangian constraint multipliers, Parseval Sobolev $H^1$ and relative-$L^2$ operator losses, and multi-step pushforward `rollout_loss` [@Brandstetter2022]. Dedicated PINN and operator solvers (`FBPINNSolver`, `ODESolver`, `SteadySolver`, `LDCSolver`, `RANSSolver`, `OperatorSolver`, `DeepONetSolver`) trace the forward pass, loss, `jax.value_and_grad`, and Optax update once with `jax.jit`; per-epoch `jax.jit` is the default over `jax.lax.scan` loop fusion because `lax.scan` carries higher compile overhead and cannot span host-side adaptive resampling (`RAD`/`RAR-D` [@Wu2023] and `QR-DEIM-R`, combining column-pivoted QR anchors [@Drmac2016] with leverage-score sampling [@Drineas2006]). Training supports cosine decay, L-BFGS refinement, dense and $O(P+M)$-memory matrix-free preconditioned CG Levenberg–Marquardt Gauss–Newton (`train_gauss_newton`, `train_gauss_newton_cg`), exact-gradient and masked multi-GPU data parallelism via `jax.sharding`, and FBPINN subdomain model parallelism.
 5. **Outputs, transfer learning, and diagnostics:** Trained runs export `params.msgpack`, `params_meta.json`, VTK/VTU fields, and PGF/TeX plots, and support parameter transfer as well as checkpointed windowed time-marching for long-horizon 3-D unsteady flows. Independently of the solver or network, `underPINN.diagnostics` wraps any PINN, steady, or neural-operator model via `Problem` adapters (`problem_from_pinnloss`, `problem_from_steady_loss`, `problem_from_operator_loss`, `TrainingMonitor`, `DiagnosticsCallback`, `run_checkpoint`) to evaluate gradient conflicts, on-device Lanczos/SLQ Hessian curvature, residual NTK spectra and effective rank, hidden-layer CKA/SVD representations, output-layer least-squares refitting, and rule-based `Finding` recommendations.
 
 # Research impact statement
@@ -68,7 +71,6 @@ Rather than wrapping an existing library as a thin helper, `underPINN` was desig
 
 # AI usage disclosure
 
-<!-- TODO: Review this disclosure carefully before submission to confirm exact tool versions and scope match your project history. -->
-Generative AI coding assistants were used during parts of the development, benchmarking, and documentation of `underPINN`. Specifically, Claude (Anthropic, via Claude Code) was used during iterative prose editing, implementation and debugging of multi-seed benchmark/ablation harnesses (including identifying and fixing a seeding bug in `ODEHarmonicEvaluator`), and documentation updates; and Antigravity (Google DeepMind) assisted in preparing this JOSS manuscript, generating the schematic diagram, tidying repository packaging metadata, and implementing/documenting the matrix-free CG Gauss–Newton, PCGrad/ALM, operator, diagnostics, and masked-sharding extensions. Generative AI was not used to invent core physics formulations or numerical results—all reported benchmarks and tests execute deterministically through the repository code. All AI-assisted code, documentation, and manuscript text were reviewed, edited, and verified against automated tests by the human authors, who take full responsibility for all submitted artifacts.
+Generative AI coding assistants were used during software development for code refactoring, debugging, test and documentation drafting, schematic preparation, and manuscript editing. All mathematical formulations, numerical implementations, documentation, and manuscript text were reviewed, verified against automated tests, and approved by the human authors, who take full responsibility for all submitted artifacts.
 
 # References
