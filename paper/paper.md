@@ -55,9 +55,9 @@ Rather than wrapping an existing library as a thin helper, `underPINN` was desig
 
 # Software design
 
-`underPINN` separates every experiment into five loosely coupled layers connected to a cross-cutting diagnostics engine (@fig:architecture).
+`underPINN` separates every experiment into five loosely coupled layers connected to a cross-cutting diagnostics engine (\autoref{fig:architecture}).
 
-![Architecture of underPINN showing the five decoupled software layers and the solver-agnostic diagnostics feedback loop.](architecture.png){#fig:architecture}
+![Architecture of underPINN showing the five decoupled software layers and the solver-agnostic diagnostics feedback loop.\label{fig:architecture}](architecture.png)
 
 1. **Configuration and resource management:** Experiments are driven either programmatically via the validated `TrainingConfig` dataclass or declaratively via YAML files parsed by `underpinn` (`run`, `sweep`, `resume`, `status`, `bench`, `list`, `show`, `version`). `RestartManager` records an MD5 fingerprint of the resolved YAML configuration alongside `params.msgpack`, `opt_state.msgpack`, and loss histories, resuming interrupted runs transparently while starting fresh if hyperparameters change.
 2. **Domain formulation and physical models:** `Geometry` objects supply uniform, stratified, SDF-weighted, boundary-face, Shapely polygon, and watertight 3-D STL samplers. Governing equations inherit from `BasePDE` and implement a single stateless `residual(params, *args)` method differentiated with JAX forward- and reverse-mode autodiff (`jax.vjp`/`jax.jvp`), covering forward equations, log-parameterized inverse discovery, and fixed or learnable artificial viscosity ($\epsilon = \mathrm{softplus}(\eta)$) for shock capturing.
