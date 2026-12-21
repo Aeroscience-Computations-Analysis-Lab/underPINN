@@ -13,7 +13,7 @@ authors:
     given-names: "Rajesh"
     affiliation: "Department of Aerospace Engineering, Indian Institute of Technology Kanpur"
     orcid: "https://orcid.org/0000-0002-3890-8634"
-title: "underPINN"
+title: "underPINN: A modular JAX framework for physics-informed machine learning"
 version: "2611"
 date-released: "2026-12-18"
 url: "https://github.com/Aeroscience-Computations-Analysis-Lab/underPINN"
