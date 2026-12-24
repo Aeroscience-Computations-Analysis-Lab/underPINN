@@ -42,19 +42,14 @@ class DiffusionPDE(BasePDE):
         def u_single(xy_i):
             return self.model.apply(params, xy_i[None, :])[0, 0]
 
-        # Was: separate jax.jacfwd (2 fwd passes, only J[:,1]=u_t used) and
-        # jax.hessian (full 2x2, only H[:,0,0]=u_xx used) -- same redundancy
-        # profiled and fixed in underPINN/pde/burgers.py: one jax.vjp gives
-        # the full gradient (u_x, u_t) in a single reverse pass, and one
-        # targeted jax.jvp of that gradient gives exactly u_xx.
+        # One jax.jvp of grad_only along x returns both the primal gradient
+        # (u_x, u_t) and the directional second derivative (u_xx, u_tx) in a
+        # single pass, avoiding a separate redundant jax.vjp call.
         def per_point(xy_i):
-            _, vjp_fn = jax.vjp(u_single, xy_i)
-
             def grad_only(z):
                 return jax.vjp(u_single, z)[1](1.0)[0]
 
-            grad_vec = vjp_fn(1.0)[0]
-            _, jvp_out = jax.jvp(grad_only, (xy_i,), (jnp.array([1.0, 0.0]),))
+            grad_vec, jvp_out = jax.jvp(grad_only, (xy_i,), (jnp.array([1.0, 0.0]),))
             return grad_vec[1], jvp_out[0]   # u_t, u_xx
 
         u_t, u_xx = jax.vmap(per_point)(xt)

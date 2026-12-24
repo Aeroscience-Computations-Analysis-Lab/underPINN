@@ -82,6 +82,26 @@ class Pipe:
     `OperatorLoss` (`rollout_loss`), `DeepONetLoss`
 * - `callbacks/`
   - `ConsoleLogger`, `EarlyStopping`, `ModelCheckpoint`, `DiagnosticsCallback`
+* - `meta/`
+  - Equation-specific continual meta-models: `EquationMetaModel`, `FiLMBackbone`,
+    `ConditionEncoder`, `ResidualCorrectedModel`, `MixtureOfChartsBackbone`,
+    `MixtureOfChartsMetaModel`, `MixtureOfChartsResidualModel`, `MetaReplayStore`,
+    `FlowSnapshot`, `ContinualMetaCallback`, 1-D diffusion helpers (`adapt_latent`,
+    `solve_with_meta`, `update_meta_model`, `geodesic_physics_check`,
+    `infer_diffusivity`), nonlinear 1-D Burgers helpers (`burgers_1d_reference`,
+    `compute_burgers_flow_features`, `burgers_heat_lift`, `LiftedResidualBurgersModel`,
+    `adapt_burgers_latent`, `update_burgers_meta_model`, `geodesic_burgers_check`,
+    `infer_viscosity`, `solve_burgers_with_meta`, `diagnose_burgers_meta`,
+    `ContinualBurgersMetaCallback`, `sample_spacetime_boxes`,
+    `burgers_spacetime_fv_residual`, `burgers_potential_fv_residual`,
+    `select_next_burgers_flow`, and shock-regime Hamilton–Jacobi potential helpers
+    (`PotentialResidualBurgersModel`, `TropicalPotentialResidualModel`,
+    `burgers_tropical_logsumexp`, `update_burgers_potential_meta_model`,
+    `adapt_burgers_potential_latent`, `solve_burgers_potential_with_meta`)), and
+    1-D Compressible Euler helpers (`Euler1DCondition`, `compute_euler_flow_features`,
+    `make_euler_condition`, `euler_1d_reference`, `euler_1d_reference_fn`,
+    `euler_spacetime_fv_residual`, `euler_strong_residual`, `update_euler_meta_model`,
+    `adapt_euler_latent`, `solve_euler_with_meta`, `diagnose_euler_meta`)
 * - `geometry/`
   - `Interval`, `Rectangle`, `NACAAirfoil`, `Cylinder2D`, `Pipe`, `BulgeGeometry`,
     `Ramp`, `Composite`, `ShapelyGeom`
@@ -136,6 +156,13 @@ underPINN/
 │   ├── operators.py       # FNO1D/2D/3D (Tucker TFNO), DeepONet1D, PODDeepONet, CVit
 │   ├── spectral_ops.py    # Fourier derivatives, 2/3 dealiasing, Leray projection, DivergenceFree2D/3D
 │   └── factory.py         # build_model / network_config — single model-building path
+│
+├── meta/
+│   ├── models.py          # ConditionEncoder, FiLM, EquationMetaModel, MixtureOfCharts*
+│   ├── store.py           # FlowSnapshot, MetaReplayStore (quality-gated, resampled, diversity pruning)
+│   ├── diffusion.py       # 1-D heat flywheel (LM-GN adapt, solve_with_meta, priors, inverse recovery)
+│   ├── burgers.py         # Nonlinear 1-D Burgers (CN/TVD, lifted, HJ/Tropical, FV & active flywheel)
+│   └── euler.py           # 1-D Compressible Euler (MUSCL-HLLC, local FV+entropy, Mixture-of-Charts)
 │
 ├── pde/
 │   ├── burgers.py             # 1-D Burgers equation
