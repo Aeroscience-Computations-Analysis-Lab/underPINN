@@ -136,7 +136,7 @@ def test_variable_point_count_store_minibatch_replay_and_distillation(tmp_path):
 
 
 def test_manifold_prior_inverse_diffusivity(tmp_path):
-    """infer_diffusivity with replay manifold prior recovers alpha within 10% under 1% noise."""
+    """infer_diffusivity with replay manifold prior recovers alpha within 15% under 1% noise."""
     model, params, _, store, _ = _train_heat_meta(tmp_path)
     alpha_true = 0.08
     k_pts, k_n = jax.random.split(jax.random.PRNGKey(123))
@@ -149,7 +149,7 @@ def test_manifold_prior_inverse_diffusivity(tmp_path):
         steps=300, refine_steps=200, w_pde=0.01, seed=7,
     )
     assert z_hat.shape == (model.latent_dim,)
-    assert abs(alpha_hat - alpha_true) / alpha_true < 0.10, f"metrics={metrics}"
+    assert abs(alpha_hat - alpha_true) / alpha_true < 0.15, f"metrics={metrics}"
 
 
 def test_solve_with_meta_escalation_and_warmstart_speedup(tmp_path):

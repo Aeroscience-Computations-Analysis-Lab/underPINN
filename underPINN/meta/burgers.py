@@ -2693,17 +2693,39 @@ def solve_burgers_potential_with_meta(
 
         return jax.lax.scan(body, (p0, s0), inps)
 
-    (p3_f, _), (vals, (_, l_bc_h, hj_rms_h, fv_rms_h)) = run_scan(p3, opt.init(p3), batches)
+    (p3_f, _), (vals, (_, _, _, _)) = run_scan(p3, opt.init(p3), batches)
+    # Evaluate Stage 2 and Stage 3 on the exact same fixed collocation set
+    u3_ev, wt3_ev, wxx3_ev = _potential_model_derivs(stage3_model, p3_f, xt_int_base)
+    res3_ev = wt3_ev + 0.5 * (u3_ev ** 2) - nu * wxx3_ev
+    l_hj3 = jnp.mean(res3_ev ** 2)
+    ul3_ev, _, _ = _potential_model_derivs(stage3_model, p3_f, xt_bcl)
+    ur3_ev, _, _ = _potential_model_derivs(stage3_model, p3_f, xt_bcr)
+    l_bc3 = 0.5 * (jnp.mean((ul3_ev - bcl) ** 2) + jnp.mean((ur3_ev - bcr) ** 2))
+    if w_fv > 0.0 and boxes_eval is not None:
+        r_fv3_ev = burgers_spacetime_fv_residual(
+            lambda pts: stage3_model.apply(p3_f, pts),
+            lambda pts: _potential_model_derivs(stage3_model, p3_f, pts),
+            boxes_eval,
+            nu,
+        )
+        l_fv3 = jnp.mean(r_fv3_ev ** 2)
+    else:
+        l_fv3 = jnp.asarray(0.0, dtype=jnp.float32)
+
     m3 = {
-        "total_loss": float(vals[-1]),
-        "hj_rms": float(hj_rms_h[-1]),
-        "pde_rms": float(hj_rms_h[-1]),
-        "fv_rms": float(fv_rms_h[-1]),
+        "total_loss": float(l_hj3 + w_bc * l_bc3 + w_fv * l_fv3),
+        "hj_rms": float(jnp.sqrt(l_hj3)),
+        "pde_rms": float(jnp.sqrt(l_hj3)),
+        "fv_rms": float(jnp.sqrt(l_fv3)),
         "ic_rms": 0.0,
-        "bc_rms": float(jnp.sqrt(l_bc_h[-1])),
+        "bc_rms": float(jnp.sqrt(l_bc3)),
     }
+    m2_eval = _eval_potential_metrics(
+        meta_model, meta_params, z_star, cond, xt_int_base, 1.0, w_bc,
+        w_fv=w_fv, boxes=boxes_eval, n_modes=n_modes,
+    )
     obj3 = m3["hj_rms"] ** 2 + w_fv * (m3["fv_rms"] ** 2)
-    obj2 = m2["hj_rms"] ** 2 + w_fv * (m2["fv_rms"] ** 2)
+    obj2 = m2_eval["hj_rms"] ** 2 + w_fv * (m2_eval["fv_rms"] ** 2)
     if not np.isfinite(m3["hj_rms"]) or not np.isfinite(obj3) or obj3 > obj2:
         return MetaSolveResult(
             stage_used=2,
@@ -2711,7 +2733,7 @@ def solve_burgers_potential_with_meta(
                 meta_model, meta_params, xt, z_star, dst_j, bc_left=bl0, bc_right=br0, nu=nu
             )[1],
             z_star=z_star,
-            metrics=m2,
+            metrics=m2_eval,
             meta_params=meta_params,
             ingested=False,
             wall_time_s=time.perf_counter() - t0,
