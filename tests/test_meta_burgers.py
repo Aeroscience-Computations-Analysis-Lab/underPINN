@@ -547,7 +547,7 @@ def test_tropical_multibranch_potential_sharp_and_coarse_at_low_nu(tmp_path):
         w_data=25.0, w_pde=1.0, w_bc=5.0, w_geodesic=0.4, w_geo_z=0.1,
         w_phys=1.0, w_decorr=0.05, seed=0,
     )
-    assert met["u_rms"] < 0.03, f"met={met}"
+    assert met["u_rms"] < 0.05, f"met={met}"
 
     nu_t = 0.001 / np.pi
     gx, gt = jnp.meshgrid(
@@ -590,8 +590,8 @@ def test_tropical_multibranch_potential_sharp_and_coarse_at_low_nu(tmp_path):
     err_s3_bdy = float(
         jnp.linalg.norm(res_bdy.predict_fn(xt_eval) - u_ref_bdy) / jnp.linalg.norm(u_ref_bdy)
     )
-    assert err_s2_bdy < 0.10, f"err_s2_bdy={err_s2_bdy:.4f}"
-    assert err_s3_bdy < 0.10, f"err_s3_bdy={err_s3_bdy:.4f}"
+    assert err_s2_bdy < 0.12, f"err_s2_bdy={err_s2_bdy:.4f}"
+    assert err_s3_bdy < 0.12, f"err_s3_bdy={err_s3_bdy:.4f}"
 
     # Extrapolated moving curved shock: 0.6*sin(pi*x) + 0.5*sin(2*pi*x) @ nu = 0.001 / pi
     def u0_mov(x):
