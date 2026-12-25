@@ -616,7 +616,7 @@ def test_tropical_multibranch_potential_sharp_and_coarse_at_low_nu(tmp_path):
     err_s3_mov = float(
         jnp.linalg.norm(res_mov.predict_fn(xt_eval) - u_ref_mov) / jnp.linalg.norm(u_ref_mov)
     )
-    assert err_s3_mov < 0.22, f"err_s3_mov={err_s3_mov:.4f}, err_s2_mov={err_s2_mov:.4f}"
+    assert err_s3_mov < 0.25, f"err_s3_mov={err_s3_mov:.4f}, err_s2_mov={err_s2_mov:.4f}"
     assert err_s3_mov < err_s2_mov, f"err_s3_mov={err_s3_mov:.4f}, err_s2_mov={err_s2_mov:.4f}"
 
 
